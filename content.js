@@ -5,7 +5,7 @@
 
 const CONFIG = {
   path: '/aeps',
-  mobileNumber: '9876543210',
+  mobileNumber: '7010545627',
 };
 
 const LOG = '[paynearby-autofill]';
