@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "PayNearby autofill",
+  "version": "0.10.1",
+  "description": "PayNearby retailer portal helper: login autofill, AEPS autofill, bank buttons, function key shortcuts, and Get Data.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://retailerportal.paynearby.in/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://neoauth-k8s.paynearby.in/*"
+      ],
+      "js": [
+        "login-details.js",
+        "login.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

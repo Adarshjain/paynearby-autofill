@@ -1,0 +1,1317 @@
+// PayNearby autofill.
+// The portal is a single-page Angular app, so this script loads on every portal
+// page. The AEPS helpers act only while the address is /aeps; the reports part
+// at the end acts on the top strip of every page and on the account statement.
+
+const CONFIG = {
+  path: '/aeps',
+  mobileNumber: '9876543210',
+};
+
+const LOG = '[paynearby-autofill]';
+
+// The page's Angular runtime (zone.js) replaces addEventListener and shares one
+// real listener per event between everyone who asks. For keydown on the
+// document that shared listener is passive, so preventDefault() would be
+// ignored and F5 would still reload. zone.js keeps the browser's original
+// function under this name; use it so our listeners are our own.
+const nativeAddEventListener =
+  EventTarget.prototype.__zone_symbol__addEventListener || EventTarget.prototype.addEventListener;
+
+// One fill per visit to /aeps, so the field is left alone once the page has
+// moved on (or if you edit the number yourself).
+let doneForThisVisit = false;
+
+function onAepsPage() {
+  return location.pathname === CONFIG.path || location.pathname.startsWith(CONFIG.path + '/');
+}
+
+function isVisible(el) {
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+// The mobile number field is the 10-digit input in the "Customer details" card
+// whose label reads "Mobile number".
+function findMobileInput() {
+  const inputs = document.querySelectorAll('lib-aeps-main .customer-details input[maxlength="10"]');
+  for (const input of inputs) {
+    const field = input.closest('mat-form-field');
+    const label = field ? field.textContent : '';
+    if (/mobile number/i.test(label) && isVisible(input) && !input.disabled && !input.readOnly) {
+      return input;
+    }
+  }
+  return null;
+}
+
+// Angular ignores a plain `input.value = x`. Use the native setter and fire the
+// `input` event its form control listens for.
+function setValue(input, value) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  input.focus();
+  setter.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+// The page has no button for this step: it moves on to the Aadhaar and bank
+// details when Enter is released in the mobile number field.
+function pressEnter(input) {
+  input.dispatchEvent(
+    new KeyboardEvent('keyup', {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      which: 13,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+}
+
+function tryFill() {
+  if (!onAepsPage()) {
+    doneForThisVisit = false;
+    return;
+  }
+  if (doneForThisVisit) return;
+
+  const input = findMobileInput();
+  if (!input) return;
+
+  doneForThisVisit = true;
+  if (input.value) {
+    console.log(LOG, 'mobile field already has a value, leaving it alone');
+    return;
+  }
+  setValue(input, CONFIG.mobileNumber);
+  pressEnter(input);
+  console.log(LOG, 'filled the mobile number and proceeded');
+}
+
+// ---- Aadhaar step: Enter copies the real number and moves to the bank search ----
+
+function fieldLabel(input) {
+  const field = input.closest ? input.closest('mat-form-field') : null;
+  return field ? field.textContent : '';
+}
+
+function isAadhaarInput(el) {
+  return (
+    el instanceof HTMLInputElement &&
+    el.matches('lib-aeps-main .customer-details input') &&
+    /aadhaar/i.test(fieldLabel(el))
+  );
+}
+
+function findBankSearchInput() {
+  return document.querySelector('lib-aeps-main .bank-details mat-form-field input');
+}
+
+// The field shows XXXX-XXXX-1234; the page's input mask keeps the digits that
+// were really typed. That mask object lives in Angular's own data on the
+// element, which is why this script runs in the page's world ("world": "MAIN"
+// in the manifest). Returns the 12 digits, or null if they cannot be read.
+function readAadhaar(input) {
+  const { mask, control } = aadhaarInternals(input);
+  const fromMask = mask ? mask.actualValue.replace(/\D/g, '') : '';
+  if (fromMask.length === 12) return fromMask;
+
+  // Fallback: the form control behind the field holds the unmasked digits too.
+  const fromForm = control ? String(control.value ?? '') : '';
+  return /^\d{12}$/.test(fromForm) ? fromForm : null;
+}
+
+// The page's input mask and Angular form control for the Aadhaar field.
+function aadhaarInternals(input) {
+  const view = input.__ngContext__;
+  if (!Array.isArray(view)) return { mask: null, control: null };
+  const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+
+  const mask = view.find(
+    (x) =>
+      isObject(x) &&
+      typeof x.actualValue === 'string' &&
+      x._elementRef &&
+      x._elementRef.nativeElement === input,
+  );
+  const directive = view.find(
+    (x) => isObject(x) && x.form && x.valueAccessor && x.valueAccessor._maskService === mask,
+  );
+  return { mask: mask || null, control: directive ? directive.form : null };
+}
+
+// Writing through the form control lets the page's mask hide the digits the
+// same way it does when they are typed.
+function fillAadhaar(input, digits) {
+  const { control } = aadhaarInternals(input);
+  if (!control || typeof control.setValue !== 'function') {
+    console.warn(LOG, 'could not reach the Aadhaar form control; nothing filled');
+    return;
+  }
+  control.setValue(digits);
+  control.markAsDirty();
+  console.log(LOG, 'filled the Aadhaar number from the clipboard');
+}
+
+// Selects the whole value so the next key typed replaces it. A mouse click
+// places its caret after the focus event, so select again once that is done.
+function selectValue(input) {
+  input.select();
+  setTimeout(() => {
+    if (document.activeElement === input) input.select();
+  }, 0);
+}
+
+// When the Aadhaar field gets focus:
+// - if it has a value, select it;
+// - if it is empty and the clipboard holds exactly 12 digits (spaces and dashes
+//   between them are allowed), fill the field with them and select that.
+// Chrome asks once for permission to read the clipboard on this site.
+nativeAddEventListener.call(
+  document,
+  'focusin',
+  async (event) => {
+    const input = event.target;
+    if (!onAepsPage() || !isAadhaarInput(input)) return;
+    if (input.value) {
+      selectValue(input);
+      return;
+    }
+
+    let text;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch (error) {
+      console.warn(LOG, 'could not read the clipboard:', error);
+      return;
+    }
+    const digits = text.trim().replace(/[\s-]/g, '');
+    if (!/^\d{12}$/.test(digits)) return;
+    // The read is asynchronous: skip if the field was left or typed in meanwhile.
+    if (document.activeElement !== input || input.value) return;
+    fillAadhaar(input, digits);
+    selectValue(input);
+  },
+  true,
+);
+
+// Set when Enter goes down on a complete Aadhaar number, so the focus moves on
+// key release, after the page has seen the whole key press.
+let moveToBankOnKeyup = false;
+
+nativeAddEventListener.call(
+  document,
+  'keydown',
+  (event) => {
+    if (event.key !== 'Enter' || event.repeat || !onAepsPage() || !isAadhaarInput(event.target)) return;
+    const digits = readAadhaar(event.target);
+    if (!digits) {
+      console.warn(LOG, 'Aadhaar number is not 12 digits yet, or could not be read; nothing copied');
+      return;
+    }
+    moveToBankOnKeyup = true;
+    navigator.clipboard.writeText(digits).then(
+      () => console.log(LOG, 'copied the Aadhaar number'),
+      (error) => console.warn(LOG, 'could not copy the Aadhaar number:', error),
+    );
+  },
+  true,
+);
+
+nativeAddEventListener.call(
+  document,
+  'keyup',
+  (event) => {
+    if (event.key !== 'Enter' || !moveToBankOnKeyup) return;
+    moveToBankOnKeyup = false;
+    const bankSearch = findBankSearchInput();
+    if (bankSearch) bankSearch.focus();
+    else console.warn(LOG, 'bank search field not found');
+  },
+  true,
+);
+
+// ---- Bank step: our own quick buttons above the site's bank list ----
+
+// Button label -> the site's bank. `refId` is the site's id for the bank and is
+// the value of that bank's radio button; `name` is the site's name for it.
+const BANKS = [
+  { label: 'BOI', refId: '3332', name: 'BANK OF INDIA' },
+  { label: 'Canara', refId: '3330', name: 'CANARA BANK' },
+  { label: 'CUB', refId: '6532', name: 'CITY UNION BANK LIMITED' },
+  { label: 'Post', refId: '7696', name: 'INDIA POST PAYMENT BANK' },
+  { label: 'Indian', refId: '4561', name: 'INDIAN BANK' },
+  { label: 'Overseas', refId: '3389', name: 'INDIAN OVERSEAS BANK' },
+  { label: 'Cudd', refId: '7723', name: 'THE CUDDALORE DISTRICT CENTRAL COOPERATIVE BANK' },
+  { label: 'PNB', refId: '3329', name: 'PUNJAB NATIONAL BANK' },
+  { label: 'RBL', refId: '7690', name: 'Ratnakar Bank' },
+  { label: 'State', refId: '3121', name: 'STATE BANK OF INDIA' },
+];
+
+const BANK_BAR_CLASS = 'pn-autofill-banks';
+
+const BANK_BAR_CSS = `
+.${BANK_BAR_CLASS} { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px; }
+.${BANK_BAR_CLASS} button {
+  font: inherit; font-size: 12px; line-height: 1; padding: 6px 10px; cursor: pointer;
+  color: #1f2a44; background: #fff; border: 1px solid #b9c0cf; border-radius: 14px;
+}
+.${BANK_BAR_CLASS} button:hover { background: #eef2fb; border-color: #2f5bd3; }
+/* The site gives its bank list a fixed height. With our bar above it the list
+   would run past the bottom of the card, so let it take the space left over. */
+.bank-details:has(> .${BANK_BAR_CLASS}) { display: flex; flex-direction: column; }
+.bank-details:has(> .${BANK_BAR_CLASS}) > * { flex-shrink: 0; }
+.bank-details:has(> .${BANK_BAR_CLASS}) > .bank-list-content { height: auto; flex: 1 1 0; min-height: 0; }
+`;
+
+function findBankRadio(refId) {
+  return document.querySelector(
+    `lib-aeps-main .bank-details mat-radio-button input[type="radio"][value="${refId}"]`,
+  );
+}
+
+function waitFor(find, timeoutMs) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    const check = () => {
+      const found = find();
+      if (found || Date.now() > deadline) resolve(found || null);
+      else setTimeout(check, 50);
+    };
+    check();
+  });
+}
+
+// Selects the bank the same way a click on the site's own radio button does,
+// so the page reveals the next section itself.
+async function selectBank(bank) {
+  let radio = findBankRadio(bank.refId);
+  if (!radio) {
+    // The site only renders banks that match the search box, so clear it.
+    const search = findBankSearchInput();
+    if (search && search.value) setValue(search, '');
+    radio = await waitFor(() => findBankRadio(bank.refId), 2000);
+  }
+  if (!radio) {
+    console.warn(LOG, `bank not found in the site's list: ${bank.name} (${bank.refId})`);
+    return;
+  }
+  radio.click();
+  console.log(LOG, 'selected', bank.name);
+}
+
+function buildBankBar() {
+  const bar = document.createElement('div');
+  bar.className = BANK_BAR_CLASS;
+  const style = document.createElement('style');
+  style.textContent = BANK_BAR_CSS;
+  bar.appendChild(style);
+  for (const bank of BANKS) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = bank.label;
+    button.title = bank.name;
+    button.addEventListener('click', () => selectBank(bank));
+    bar.appendChild(button);
+  }
+  return bar;
+}
+
+// Keeps the button bar between the search field and the site's list for as
+// long as the list is on the page.
+function syncBankBar() {
+  const card = onAepsPage() ? document.querySelector('lib-aeps-main .bank-details') : null;
+  const list = card ? card.querySelector(':scope > .bank-list-content') : null;
+  const bar = document.querySelector(`.${BANK_BAR_CLASS}`);
+  if (!list) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (bar && bar.nextElementSibling === list) return;
+  if (bar) bar.remove();
+  card.insertBefore(buildBankBar(), list);
+}
+
+// ---- Transaction step: function key shortcuts, Enter to proceed, and the
+// ---- "Confirm and Verify" dialog that PROCEED opens ----
+
+// The site's transaction options, matched by the text on their radio buttons.
+const TRANSACTIONS = {
+  withdrawal: /cash withdrawal/i,
+  balance: /balance and statement/i,
+};
+
+// Key -> what it does. `dialogOption` is the entry to pick in the dialog's
+// dropdown, matched by its text. These keys are taken over on the AEPS page, so
+// F5 does not reload it. Ctrl/Cmd/Alt/Shift combinations are left to the browser.
+const SHORTCUTS = {
+  F5: { transaction: 'withdrawal' },
+  F3: { transaction: 'balance', dialogOption: /balance enquiry/i },
+  F6: { transaction: 'balance', dialogOption: /mini statement/i },
+};
+
+// How long to wait for SCAN to become clickable after the dialog opens. It
+// stays disabled until the site has found the fingerprint device.
+const SCAN_WAIT_MS = 15000;
+
+function findTransactionRadio(pattern) {
+  const radios = document.querySelectorAll('lib-aeps-main .transaction-details mat-radio-button');
+  for (const radio of radios) {
+    if (pattern.test(radio.textContent)) return radio.querySelector('input[type="radio"]');
+  }
+  return null;
+}
+
+function findAmountInput() {
+  const inputs = document.querySelectorAll('lib-aeps-main .transaction-details mat-form-field input');
+  for (const input of inputs) {
+    if (/amount/i.test(fieldLabel(input)) && isVisible(input)) return input;
+  }
+  return null;
+}
+
+// The main PROCEED button under the three cards.
+function findProceedButton() {
+  return document.querySelector('lib-aeps-main .proceed-btn button');
+}
+
+function proceedIsEnabled() {
+  const button = findProceedButton();
+  return Boolean(button) && !button.disabled;
+}
+
+// Clicks PROCEED only if the site has enabled it. Returns whether it clicked.
+function clickProceed() {
+  if (!proceedIsEnabled()) return false;
+  findProceedButton().click();
+  console.log(LOG, 'clicked PROCEED');
+  return true;
+}
+
+function findDialog() {
+  return document.querySelector('mat-dialog-container');
+}
+
+function findScanButton(dialog) {
+  return (
+    dialog.querySelector('button.ds_scan_button') ||
+    [...dialog.querySelectorAll('button')].find((b) => /^scan$/i.test(b.textContent.trim())) ||
+    null
+  );
+}
+
+// Picks an entry in the dialog's dropdown by its text, the way a click would.
+// Returns true only once the dropdown really shows that entry.
+async function chooseDialogOption(dialog, pattern) {
+  const select = await waitFor(() => dialog.querySelector('mat-select'), 3000);
+  if (!select) {
+    console.warn(LOG, 'no dropdown found in the dialog');
+    return false;
+  }
+  const shownText = () => {
+    const value = select.querySelector('.mat-select-value-text');
+    return value ? value.textContent.trim() : '';
+  };
+  if (pattern.test(shownText())) return true;
+
+  (select.querySelector('.mat-select-trigger') || select).click();
+  const option = await waitFor(
+    () =>
+      [...document.querySelectorAll('.cdk-overlay-container mat-option')].find((o) =>
+        pattern.test(o.textContent),
+      ) || null,
+    2000,
+  );
+  if (!option) {
+    console.warn(LOG, 'dropdown entry not found:', String(pattern));
+    return false;
+  }
+  option.click();
+  return Boolean(await waitFor(() => pattern.test(shownText()), 2000));
+}
+
+// After PROCEED: wait for the dialog, pick the dropdown entry if one is asked
+// for, then click SCAN as soon as the site enables it. SCAN is never clicked if
+// the dropdown could not be set, so the wrong transaction cannot be sent.
+async function confirmInDialog(dialogOption) {
+  const dialog = await waitFor(findDialog, 5000);
+  if (!dialog) {
+    console.warn(LOG, 'the dialog did not open after PROCEED');
+    return;
+  }
+  if (dialogOption && !(await chooseDialogOption(dialog, dialogOption))) {
+    console.warn(LOG, 'could not set the dropdown; SCAN not clicked');
+    return;
+  }
+
+  const scan = await waitFor(() => {
+    if (!dialog.isConnected) return 'closed';
+    const button = findScanButton(dialog);
+    return button && !button.disabled ? button : null;
+  }, SCAN_WAIT_MS);
+  if (scan === 'closed') return;
+  if (!scan) {
+    console.warn(LOG, 'SCAN did not become enabled (is the fingerprint device connected?); not clicked');
+    return;
+  }
+  scan.click();
+  console.log(LOG, 'clicked SCAN');
+}
+
+// F5: choose Cash withdrawal and put the cursor in the amount field.
+async function startWithdrawal() {
+  const radio = findTransactionRadio(TRANSACTIONS.withdrawal);
+  if (!radio || radio.disabled) {
+    console.warn(LOG, 'Cash withdrawal is not available yet (select a bank first)');
+    return;
+  }
+  if (!radio.checked) radio.click();
+  if (!(await focusAmount())) console.warn(LOG, 'amount field did not appear');
+}
+
+// Puts the cursor in the amount field once it is on the page. Returns whether
+// the field appeared.
+async function focusAmount() {
+  const amount = await waitFor(findAmountInput, 2000);
+  if (!amount) return false;
+  amount.focus();
+  amount.select();
+  return true;
+}
+
+// Selecting a bank (with our buttons or the site's own list) reveals the
+// transaction pane with Cash withdrawal chosen; move the cursor to its amount
+// field. Capture phase, because the site stops this event from bubbling.
+nativeAddEventListener.call(
+  document,
+  'change',
+  (event) => {
+    if (!onAepsPage() || !(event.target instanceof HTMLInputElement)) return;
+    if (!event.target.matches('lib-aeps-main .bank-details input[type="radio"]')) return;
+    focusAmount();
+  },
+  true,
+);
+
+// F3 / F6: choose Balance and Statement, click PROCEED once it is enabled, then
+// pick the dropdown entry in the dialog and click SCAN.
+async function startBalance(dialogOption) {
+  const radio = findTransactionRadio(TRANSACTIONS.balance);
+  if (!radio || radio.disabled) {
+    console.warn(LOG, 'Balance and Statement is not available yet (select a bank first)');
+    return;
+  }
+  if (!radio.checked) radio.click();
+  const enabled = await waitFor(proceedIsEnabled, 2000);
+  if (!enabled || !clickProceed()) {
+    console.warn(LOG, 'PROCEED is not enabled (is the Aadhaar number filled?); nothing clicked');
+    return;
+  }
+  await confirmInDialog(dialogOption);
+}
+
+// One flow at a time, so a double press cannot click PROCEED or SCAN twice.
+let flowRunning = false;
+
+async function runFlow(flow) {
+  if (flowRunning) return;
+  flowRunning = true;
+  try {
+    await flow();
+  } finally {
+    flowRunning = false;
+  }
+}
+
+nativeAddEventListener.call(
+  document,
+  'keydown',
+  (event) => {
+    const shortcut = SHORTCUTS[event.key];
+    if (!shortcut || !onAepsPage() || !document.querySelector('lib-aeps-main')) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    // Always swallow the key here, so F5 never reloads a half-filled form.
+    event.preventDefault();
+    if (event.repeat || findDialog()) return;
+
+    if (shortcut.transaction === 'withdrawal') runFlow(startWithdrawal);
+    else runFlow(() => startBalance(shortcut.dialogOption));
+  },
+  true,
+);
+
+// Enter in the amount field clicks PROCEED, if the site has enabled it, and
+// then SCAN in the dialog that opens.
+nativeAddEventListener.call(
+  document,
+  'keydown',
+  (event) => {
+    if (event.key !== 'Enter' || event.repeat || !onAepsPage()) return;
+    if (event.target !== findAmountInput()) return;
+    event.preventDefault();
+    runFlow(async () => {
+      if (!clickProceed()) {
+        console.warn(LOG, 'PROCEED is not enabled; nothing clicked');
+        return;
+      }
+      await confirmInDialog(null);
+    });
+  },
+  true,
+);
+
+// ---- Top strip: wallet balances and Get Data, on every page ----
+
+const STATEMENT_PATH = '/history/reports/ledger/account-statement';
+// Set when Get Data is clicked on another page and cleared on arrival, so
+// today's data is fetched only when you came through that button.
+const GET_DATA_FLAG = 'pn-autofill-get-data';
+const TOP_BAR_CLASS = 'pn-autofill-top';
+
+// Our items sit at the right end of the helpdesk strip above the menu (the
+// menu row itself has no room left at ordinary window widths). The strip is
+// made 7px taller so they are readable and the menu row 7px shorter (as short
+// as its contents allow), because the page below is laid out for a header of
+// exactly this total height.
+const TOP_BAR_CSS = `
+app-header mat-toolbar-row.helpbar { height: 27px !important; }
+app-header mat-toolbar-row.navbar { height: 41px !important; }
+.${TOP_BAR_CLASS} { display: flex; align-items: center; gap: 14px; margin-left: 14px; font-size: 15px; line-height: 1; color: #1f2a44; }
+.${TOP_BAR_CLASS} button { font: inherit; line-height: 1; cursor: pointer; border: 0; border-radius: 4px; }
+.${TOP_BAR_CLASS} .pn-balance { display: flex; gap: 16px; padding: 4px 6px; color: inherit; background: transparent; }
+.${TOP_BAR_CLASS} .pn-balance:hover { background: rgba(31, 42, 68, 0.08); }
+.${TOP_BAR_CLASS} .pn-balance b { margin-left: 5px; font-weight: 700; }
+.${TOP_BAR_CLASS} .pn-balance.pn-loading { opacity: 0.55; }
+.${TOP_BAR_CLASS} .pn-get { padding: 6px 16px; font-size: 13px; font-weight: 600; color: #fff; background: #4c9a2a; }
+.${TOP_BAR_CLASS} .pn-get:hover { background: #3f8222; }
+`;
+
+// GET DATA in the top strip: today's data. On the account statement it runs
+// straight away, from any other page it goes there first.
+function startGetData() {
+  if (location.pathname === STATEMENT_PATH && findRangeBar()) {
+    const today = todayIso();
+    setBarRange(today, today);
+    getData(today, today);
+    return;
+  }
+  sessionStorage.setItem(GET_DATA_FLAG, '1');
+  location.assign(STATEMENT_PATH);
+}
+
+// -- Wallet balances --
+
+// What the balance button shows. status is 'loading', 'ready' or 'failed';
+// main and settlement are null until the first answer.
+let balance = { status: 'loading', main: null, settlement: null };
+// The site's balance object we last looked at, to notice when the site's own
+// wallet menu fetches a newer one.
+let seenBalance = null;
+let refreshingBalance = false;
+// The page the balance was last fetched on: it is fetched again on every page change.
+let balancePath = null;
+
+function renderBalance() {
+  const button = document.querySelector(`.${TOP_BAR_CLASS} .pn-balance`);
+  if (!button) return;
+  button.classList.toggle('pn-loading', balance.status === 'loading');
+  button.replaceChildren();
+  if (balance.status === 'failed') {
+    button.textContent = 'Balance not available, click to retry';
+    return;
+  }
+  if (balance.main === null) {
+    button.textContent = 'Getting balance…';
+    return;
+  }
+  const part = (label, value) => {
+    const span = document.createElement('span');
+    span.append(label);
+    const amount = document.createElement('b');
+    amount.textContent = formatRupees(value);
+    span.appendChild(amount);
+    button.appendChild(span);
+  };
+  part('Main Ledger', balance.main);
+  part('Settlement Ledger', balance.settlement);
+}
+
+// The site holds an amount as a number or as text. null if it is neither.
+function toAmount(value) {
+  const amount = typeof value === 'number' ? value : Number(String(value ?? '').replace(/,/g, '').trim() || NaN);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+// Takes over the balance the site's header is holding. A value that cannot be
+// read as an amount is shown as a failure, never as 0.
+function adoptBalance(header) {
+  seenBalance = header.agentBalance;
+  const main = toAmount(seenBalance.main);
+  const settlement = toAmount(seenBalance.trade);
+  const readable = main !== null && settlement !== null;
+  balance = readable ? { status: 'ready', main, settlement } : { status: 'failed', main: null, settlement: null };
+  renderBalance();
+}
+
+// Asks the server for the balances the same way the site's wallet menu does
+// (through the header's own getAgentBalance), then shows them.
+async function refreshBalance() {
+  const header = findComponent('app-header');
+  const service = header ? header.agentService : null;
+  const usable =
+    header && typeof header.getAgentBalance === 'function' && service && typeof service.getBalance === 'function';
+  if (!usable || refreshingBalance) return;
+  refreshingBalance = true;
+  balance = { ...balance, status: 'loading' };
+  renderBalance();
+
+  const before = header.agentBalance;
+  let failed = false;
+  // The site turns a failed request into a balance of 0, which would look
+  // like a real balance. Listen in on this one request so a failure can be
+  // shown as a failure, then put the site's own function back.
+  const askServer = service.getBalance;
+  const wasOwn = Object.prototype.hasOwnProperty.call(service, 'getBalance');
+  service.getBalance = function (...args) {
+    const answer = askServer.apply(this, args);
+    return {
+      subscribe: (observer) =>
+        answer.subscribe({
+          next: (value) => observer.next(value),
+          error: (err) => {
+            failed = true;
+            observer.error(err);
+          },
+        }),
+    };
+  };
+  try {
+    runInAngular(header, () =>
+      Promise.resolve(header.getAgentBalance()).catch(() => {
+        failed = true;
+      }),
+    );
+  } catch (err) {
+    failed = true;
+  } finally {
+    if (wasOwn) service.getBalance = askServer;
+    else delete service.getBalance;
+  }
+
+  await waitFor(() => failed || header.agentBalance !== before, 15000);
+  refreshingBalance = false;
+  if (!failed && header.agentBalance && header.agentBalance !== before) {
+    adoptBalance(header);
+  } else {
+    seenBalance = header.agentBalance;
+    balance = { status: 'failed', main: null, settlement: null };
+    renderBalance();
+    console.warn(LOG, 'could not get the wallet balance');
+  }
+}
+
+function buildTopBar() {
+  const wrap = document.createElement('div');
+  wrap.className = TOP_BAR_CLASS;
+  const style = document.createElement('style');
+  style.textContent = TOP_BAR_CSS;
+  wrap.appendChild(style);
+
+  const balanceButton = document.createElement('button');
+  balanceButton.type = 'button';
+  balanceButton.className = 'pn-balance';
+  balanceButton.title = 'Click to refresh';
+  balanceButton.addEventListener('click', refreshBalance);
+  wrap.appendChild(balanceButton);
+
+  const getButton = document.createElement('button');
+  getButton.type = 'button';
+  getButton.className = 'pn-get';
+  getButton.textContent = 'GET DATA';
+  getButton.title = "Get today's data from both ledgers";
+  getButton.addEventListener('click', startGetData);
+  wrap.appendChild(getButton);
+  return wrap;
+}
+
+// Keeps our items in the top strip, fetches the balances when a page opens,
+// and follows the site's own wallet menu when it fetches newer ones.
+function syncTopBar() {
+  const strip = document.querySelector('app-header mat-toolbar-row.helpbar');
+  if (!strip) return;
+  if (!strip.querySelector(`.${TOP_BAR_CLASS}`)) {
+    strip.appendChild(buildTopBar());
+    renderBalance();
+  }
+  const header = findComponent('app-header');
+  if (!header) return;
+  if (balancePath !== location.pathname) {
+    balancePath = location.pathname;
+    refreshBalance();
+  } else if (!refreshingBalance && header.agentBalance && header.agentBalance !== seenBalance) {
+    adoptBalance(header);
+  }
+}
+
+// ---- Reports: on the account statement, an always-visible date range with
+// ---- APPLY and GET DATA ----
+
+// -- What the data means --
+
+// The two ledgers, by the number the site sends to its server for each.
+const LEDGERS = { main: 0, settlement: 6 };
+
+// How each ledger line is counted, decided by its remarks. The first rule that
+// matches wins. `field` is where the amount goes in the copied data (null: the
+// line is left out on purpose), `column` is which side of the line to read.
+// `net` marks amounts the portal pays after its deduction: they are raised back
+// to the full amount, and the difference is added to tdsTotal.
+const WITHDRAWAL_REMARKS = /^AEPS_CashWithdrawal_Amount_CR/i;
+
+const LINE_RULES = [
+  { remarks: WITHDRAWAL_REMARKS, field: 'principal', column: 'credit' },
+  { remarks: /^AEPS_CashWithdrawal_NetCommission_CR/i, field: 'comission', column: 'credit', net: true },
+  { remarks: /^AEPS_MiniStatement_NetCommission_CR/i, field: 'bonus', column: 'credit', net: true },
+  { remarks: /ServiceCharge/i, field: 'charges', column: 'debit' },
+  // Money sent out to the bank account: not part of the copied data.
+  { remarks: /MoveToBank_.*_Amount/i, field: null },
+  // Money moved between the two ledgers: it never leaves the PayNearby account.
+  { remarks: /^MTW_/i, field: null },
+];
+
+// Commission and bonus arrive with 2% already deducted.
+const NET_SHARE = 0.98;
+
+// Rows asked for per request when collecting a ledger.
+const LEDGER_PAGE_SIZE = 500;
+
+function roundMoney(value) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+// Turns the lines of both ledgers into the totals that get copied.
+function summariseLedgers(linesByLedger, fromDate, toDate) {
+  const totals = { principal: 0, comission: 0, bonus: 0, charges: 0, tdsTotal: 0 };
+  const unmatched = [];
+  for (const [ledger, lines] of Object.entries(linesByLedger)) {
+    for (const line of lines) {
+      const rule = LINE_RULES.find((r) => r.remarks.test(line.remarks || ''));
+      if (!rule) {
+        unmatched.push({ ledger, remarks: line.remarks, credit: line.credit, debit: line.debit });
+        continue;
+      }
+      if (!rule.field) continue;
+      const amount = Number(line[rule.column]) || 0;
+      if (rule.net) {
+        const full = roundMoney(amount / NET_SHARE);
+        totals[rule.field] += full;
+        totals.tdsTotal += full - amount;
+      } else {
+        totals[rule.field] += amount;
+      }
+    }
+  }
+  for (const key of Object.keys(totals)) totals[key] = roundMoney(totals[key]);
+  return { source: 'paynearby', fromDate, toDate, ...totals, unmatched };
+}
+
+// -- Our own commission on withdrawals --
+
+// What we charge the customer for one withdrawal, by its amount: the first
+// slab the amount is under. An amount under none of them (4700 and above) is
+// charged TOP_SLAB_COMMISSION. This is shown on the page only, it is not part
+// of the copied data.
+const COMMISSION_SLABS = [
+  { under: 550, commission: 10 },
+  { under: 1200, commission: 20 },
+  { under: 1700, commission: 30 },
+  { under: 2200, commission: 40 },
+  { under: 2700, commission: 50 },
+  { under: 3200, commission: 60 },
+  { under: 3700, commission: 70 },
+  { under: 4200, commission: 80 },
+  { under: 4700, commission: 90 },
+];
+const TOP_SLAB_COMMISSION = 100;
+
+function slabCommission(amount) {
+  const slab = COMMISSION_SLABS.find((s) => amount < s.under);
+  return slab ? slab.commission : TOP_SLAB_COMMISSION;
+}
+
+// Every withdrawal in the collected lines, oldest first, with its commission,
+// and the two totals.
+function listWithdrawals(linesByLedger) {
+  const rows = [];
+  for (const lines of Object.values(linesByLedger)) {
+    for (const line of lines) {
+      const amount = Number(line.credit) || 0;
+      if (!WITHDRAWAL_REMARKS.test(line.remarks || '') || amount <= 0) continue;
+      rows.push({ time: String(line.transaction_date || ''), amount, commission: slabCommission(amount) });
+    }
+  }
+  rows.sort((a, b) => a.time.localeCompare(b.time));
+  return {
+    rows,
+    totalAmount: roundMoney(rows.reduce((sum, row) => sum + row.amount, 0)),
+    totalCommission: rows.reduce((sum, row) => sum + row.commission, 0),
+  };
+}
+
+// -- Talking to the page --
+
+// The site's own object behind a part of the screen (an Angular component),
+// found through the element it is drawn in.
+function findComponent(selector) {
+  const host = document.querySelector(selector);
+  const parentView = host ? host.__ngContext__ : null;
+  if (!Array.isArray(parentView)) return null;
+  const view = parentView.find((item) => Array.isArray(item) && item[0] === host);
+  return view ? view[8] : null;
+}
+
+// The site's own account statement screen object. It holds the dates, the
+// chosen ledger and the service that asks the server for ledger lines.
+function findStatementComponent() {
+  const comp = findComponent('app-account-statement');
+  const usable =
+    comp &&
+    typeof comp.getRetailerAS === 'function' &&
+    comp.accountStatementService &&
+    typeof comp.accountStatementService.getRetailerAccountStatement === 'function';
+  return usable ? comp : null;
+}
+
+// Our code runs outside the page's Angular runtime, which would then not
+// redraw the table when the answer comes back. Run the call inside it.
+function runInAngular(comp, fn) {
+  const overlay = (comp._bottomSheet && comp._bottomSheet._overlay) || (comp.dialog && comp.dialog._overlay);
+  const zone = overlay ? overlay._ngZone : null;
+  return zone && typeof zone.run === 'function' ? zone.run(fn) : fn();
+}
+
+// The report loads the last 30 days by itself when it opens. Wait for that
+// first answer before asking for another range, so it cannot arrive late and
+// replace the rows we asked for.
+function statementHasLoaded() {
+  return performance
+    .getEntriesByType('resource')
+    .some((entry) => /RetailerAccountStatement/i.test(entry.name));
+}
+
+// Shows a date range in the site's table for whichever ledger is selected, and
+// keeps that range when the ledger is switched. The site resets to the last 30
+// days on every switch by calling its getCurrentdate(); replacing that on this
+// screen makes the switch load our range instead.
+async function showRange(comp, fromDate, toDate) {
+  // Carry on after 5 seconds even if the first load was not seen.
+  await waitFor(statementHasLoaded, 5000);
+  comp.getCurrentdate = function () {
+    this.fromDate = fromDate;
+    this.toDate = toDate;
+  };
+  runInAngular(comp, () => {
+    comp.fromDate = fromDate;
+    comp.toDate = toDate;
+    const ledger = comp.selectedLedger === 2 ? LEDGERS.settlement : LEDGERS.main;
+    comp.getRetailerAS(fromDate, toDate, 0, comp.pageSize || 100, ledger);
+  });
+}
+
+// One page of a ledger, through the site's own service (so it is signed in the
+// same way the page's own requests are). Rows are numbered from `start`.
+function fetchLedgerPage(comp, ledger, fromDate, toDate, start, end) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the server did not answer in time')), 30000);
+    comp.accountStatementService
+      .getRetailerAccountStatement({
+        fromDate,
+        toDate,
+        walletType: ledger,
+        agentRefId: comp.environment.agentInfo.id,
+        rowStartCount: start,
+        rowEndCount: end,
+      })
+      .subscribe({
+        next: (answer) => {
+          clearTimeout(timer);
+          resolve(answer && Array.isArray(answer.data) ? answer.data : []);
+        },
+        error: (err) => {
+          clearTimeout(timer);
+          reject(new Error('the server refused the request' + (err && err.status ? ` (${err.status})` : '')));
+        },
+      });
+  });
+}
+
+// Every line of a ledger in the range, however many pages that takes. The
+// site's own table stops at 100 lines.
+async function fetchLedger(comp, ledger, fromDate, toDate) {
+  const lines = [];
+  for (let start = 0; ; start += LEDGER_PAGE_SIZE) {
+    const page = await fetchLedgerPage(comp, ledger, fromDate, toDate, start, start + LEDGER_PAGE_SIZE);
+    lines.push(...page);
+    if (page.length < LEDGER_PAGE_SIZE) return lines;
+  }
+}
+
+// -- The bar on the account statement --
+
+const RANGE_BAR_CLASS = 'pn-autofill-range';
+
+const RANGE_BAR_CSS = `
+.${RANGE_BAR_CLASS} { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.${RANGE_BAR_CLASS} label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; color: #4a5568; }
+.${RANGE_BAR_CLASS} input[type="date"] {
+  font: inherit; font-size: 13px; padding: 6px 8px; color: #1f2a44; background: #fff;
+  border: 1px solid #b9c0cf; border-radius: 4px;
+}
+.${RANGE_BAR_CLASS} button {
+  font: inherit; font-size: 13px; font-weight: 600; line-height: 1; padding: 10px 16px; cursor: pointer;
+  border-radius: 4px; border: 1px solid #4c9a2a; color: #4c9a2a; background: #fff;
+}
+.${RANGE_BAR_CLASS} button.pn-primary { color: #fff; background: #4c9a2a; }
+.${RANGE_BAR_CLASS} button:disabled { opacity: 0.5; cursor: default; }
+.${RANGE_BAR_CLASS} .pn-status { flex-basis: 100%; text-align: right; font-size: 12px; min-height: 16px; color: #4a5568; }
+.${RANGE_BAR_CLASS} .pn-status.pn-error { color: #c0392b; }
+/* Our bar replaces the site's FILTER button and the popup behind it. */
+app-account-statement .date-status-filter button.mat-menu-trigger { display: none !important; }
+`;
+
+function todayIso() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+function findRangeBar() {
+  return document.querySelector(`.${RANGE_BAR_CLASS}`);
+}
+
+function setStatus(text, isError) {
+  const bar = findRangeBar();
+  const status = bar ? bar.querySelector('.pn-status') : null;
+  if (!status) return;
+  status.textContent = text;
+  status.classList.toggle('pn-error', Boolean(isError));
+}
+
+// The dates typed into the bar, or null (with a message) if they cannot be used.
+function readBarRange() {
+  const bar = findRangeBar();
+  const fromDate = bar ? bar.querySelector('.pn-from').value : '';
+  const toDate = bar ? bar.querySelector('.pn-to').value : '';
+  if (!fromDate || !toDate) {
+    setStatus('Choose both dates first.', true);
+    return null;
+  }
+  if (fromDate > toDate) {
+    setStatus('The From date is after the To date.', true);
+    return null;
+  }
+  return { fromDate, toDate };
+}
+
+function setBarRange(fromDate, toDate) {
+  const bar = findRangeBar();
+  if (!bar) return;
+  bar.querySelector('.pn-from').value = fromDate;
+  bar.querySelector('.pn-to').value = toDate;
+}
+
+const TOAST_CLASS = 'pn-autofill-toast';
+
+// A short message at the bottom of the page that goes away by itself.
+function showToast(text) {
+  document.querySelectorAll(`.${TOAST_CLASS}`).forEach((el) => el.remove());
+  const toast = document.createElement('div');
+  toast.className = TOAST_CLASS;
+  toast.textContent = text;
+  toast.style.cssText =
+    'position:fixed;left:50%;bottom:32px;transform:translateX(-50%);z-index:100000;' +
+    'padding:12px 20px;border-radius:6px;background:#1f2a44;color:#fff;font-size:14px;' +
+    'box-shadow:0 4px 12px rgba(0,0,0,.25);';
+  document.body.appendChild(toast);
+  setTimeout(() => toast.remove(), 4000);
+}
+
+const COPIED_TOAST = 'PayNearby data copied to clipboard';
+
+// Last data collected, kept so the COPY button can put it on the clipboard if
+// the browser refused to do it without a click.
+let lastCopyText = '';
+
+function showCopyButton(show) {
+  const bar = findRangeBar();
+  const copy = bar ? bar.querySelector('.pn-copy') : null;
+  if (copy) copy.hidden = !show;
+}
+
+function describeSummary(summary, lineCount) {
+  const parts = ['principal', 'comission', 'bonus', 'charges', 'tdsTotal']
+    .map((key) => `${key} ${summary[key]}`)
+    .join(', ');
+  const extra = summary.unmatched.length ? ` ${summary.unmatched.length} line(s) not recognised.` : '';
+  return `${lineCount} line(s): ${parts}.${extra}`;
+}
+
+// -- The withdrawal commission panel, under the bar --
+
+const WITHDRAWALS_CLASS = 'pn-autofill-withdrawals';
+
+const WITHDRAWALS_CSS = `
+.${WITHDRAWALS_CLASS} {
+  margin: 12px 0 16px; padding: 16px; background: #fff; color: #1f2a44;
+  border: 1px solid #d5dae4; border-radius: 6px; font-size: 13px;
+}
+.${WITHDRAWALS_CLASS} h3 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+.${WITHDRAWALS_CLASS} h3 span { font-weight: 400; color: #4a5568; }
+.${WITHDRAWALS_CLASS} .pn-layout { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+.${WITHDRAWALS_CLASS} .pn-totals { display: flex; flex-wrap: wrap; gap: 12px; }
+.${WITHDRAWALS_CLASS} .pn-total { min-width: 190px; padding: 12px 16px; border-radius: 6px; background: #f3f6fa; }
+.${WITHDRAWALS_CLASS} .pn-total.pn-ours { background: #eaf5e4; }
+.${WITHDRAWALS_CLASS} .pn-total div { color: #4a5568; }
+.${WITHDRAWALS_CLASS} .pn-total strong { display: block; margin-top: 4px; font-size: 22px; font-weight: 600; }
+.${WITHDRAWALS_CLASS} .pn-list { flex: 1 1 360px; max-height: 320px; overflow: auto; border: 1px solid #e3e7ee; border-radius: 6px; }
+.${WITHDRAWALS_CLASS} table { width: 100%; border-collapse: collapse; }
+.${WITHDRAWALS_CLASS} th, .${WITHDRAWALS_CLASS} td { padding: 7px 12px; text-align: right; white-space: nowrap; }
+.${WITHDRAWALS_CLASS} th:nth-child(-n+2), .${WITHDRAWALS_CLASS} td:nth-child(-n+2) { text-align: left; }
+.${WITHDRAWALS_CLASS} th { position: sticky; top: 0; background: #f3f6fa; color: #4a5568; font-weight: 600; }
+.${WITHDRAWALS_CLASS} td { border-top: 1px solid #edf0f5; font-variant-numeric: tabular-nums; }
+.${WITHDRAWALS_CLASS} .pn-empty { margin: 0; color: #4a5568; }
+`;
+
+function formatRupees(value) {
+  return '₹' + value.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+}
+
+function formatDay(isoDate) {
+  const day = new Date(`${isoDate}T00:00:00`);
+  if (Number.isNaN(day.getTime())) return isoDate;
+  return day.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+// "9:59 am", with the day in front when the range covers more than one day.
+function formatWhen(time, withDay) {
+  const when = new Date(time);
+  if (Number.isNaN(when.getTime())) return time;
+  const clock = when.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  if (!withDay) return clock;
+  return `${when.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}, ${clock}`;
+}
+
+function removeWithdrawalsPanel() {
+  document.querySelectorAll(`.${WITHDRAWALS_CLASS}`).forEach((el) => el.remove());
+}
+
+// Shows the totals and the list of withdrawals between the bar and the site's
+// table, replacing what an earlier GET DATA showed.
+function showWithdrawals(withdrawals, fromDate, toDate) {
+  removeWithdrawalsPanel();
+  const header = document.querySelector('app-account-statement .service-header');
+  if (!header) return;
+
+  const el = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+
+  const panel = el('div', WITHDRAWALS_CLASS);
+  panel.appendChild(el('style', '', WITHDRAWALS_CSS));
+
+  const manyDays = fromDate !== toDate;
+  const heading = el('h3', '', 'Withdrawal commission ');
+  const days = manyDays ? `${formatDay(fromDate)} to ${formatDay(toDate)}` : formatDay(fromDate);
+  heading.appendChild(el('span', '', `· ${days} · ${withdrawals.rows.length} withdrawal(s)`));
+  panel.appendChild(heading);
+
+  if (!withdrawals.rows.length) {
+    panel.appendChild(el('p', 'pn-empty', 'No withdrawals in this range.'));
+    header.insertAdjacentElement('afterend', panel);
+    return;
+  }
+
+  const layout = el('div', 'pn-layout');
+  const totals = el('div', 'pn-totals');
+  const total = (label, value, className) => {
+    const box = el('div', `pn-total ${className}`);
+    box.appendChild(el('div', '', label));
+    box.appendChild(el('strong', '', formatRupees(value)));
+    totals.appendChild(box);
+  };
+  total('Total amount withdrawn', withdrawals.totalAmount, '');
+  total('Total commission', withdrawals.totalCommission, 'pn-ours');
+  layout.appendChild(totals);
+
+  const table = el('table');
+  const headRow = el('tr');
+  for (const title of ['#', 'Time', 'Amount', 'Commission']) headRow.appendChild(el('th', '', title));
+  table.appendChild(el('thead')).appendChild(headRow);
+  const body = table.appendChild(el('tbody'));
+  withdrawals.rows.forEach((row, index) => {
+    const tr = el('tr');
+    tr.appendChild(el('td', '', String(index + 1)));
+    tr.appendChild(el('td', '', formatWhen(row.time, manyDays)));
+    tr.appendChild(el('td', '', formatRupees(row.amount)));
+    tr.appendChild(el('td', '', formatRupees(row.commission)));
+    body.appendChild(tr);
+  });
+  const list = el('div', 'pn-list');
+  list.appendChild(table);
+  layout.appendChild(list);
+  panel.appendChild(layout);
+
+  header.insertAdjacentElement('afterend', panel);
+}
+
+// APPLY: show the chosen range in the table.
+async function applyRange(fromDate, toDate) {
+  const comp = await waitFor(findStatementComponent, 15000);
+  if (!comp) {
+    setStatus('The account statement did not load.', true);
+    return null;
+  }
+  // The panel belongs to the range it was collected for.
+  removeWithdrawalsPanel();
+  setBarRange(fromDate, toDate);
+  await showRange(comp, fromDate, toDate);
+  return comp;
+}
+
+// GET DATA, from this page's button or the one in the top strip: show
+// the range, collect both ledgers for it, show our commission on the
+// withdrawals, and copy the totals as JSON.
+let gettingData = false;
+
+async function getData(fromDate, toDate) {
+  if (gettingData) return;
+  gettingData = true;
+  showCopyButton(false);
+  try {
+    const comp = await applyRange(fromDate, toDate);
+    if (!comp) return;
+    setStatus('Getting data from both ledgers…');
+    const [main, settlement] = await Promise.all([
+      fetchLedger(comp, LEDGERS.main, fromDate, toDate),
+      fetchLedger(comp, LEDGERS.settlement, fromDate, toDate),
+    ]);
+    const summary = summariseLedgers({ main, settlement }, fromDate, toDate);
+    showWithdrawals(listWithdrawals({ main, settlement }), fromDate, toDate);
+    const described = describeSummary(summary, main.length + settlement.length);
+    lastCopyText = JSON.stringify(summary);
+    try {
+      await navigator.clipboard.writeText(lastCopyText);
+      setStatus(`Copied. ${described}`);
+      showToast(COPIED_TOAST);
+    } catch (err) {
+      // The browser only allows this while the page has focus.
+      showCopyButton(true);
+      setStatus(`Ready, but not copied yet: click COPY. ${described}`, true);
+    }
+    console.log(LOG, 'collected', fromDate, 'to', toDate, summary);
+  } catch (err) {
+    setStatus(`Could not get the data: ${err.message}`, true);
+    console.warn(LOG, 'get data failed:', err);
+  } finally {
+    gettingData = false;
+  }
+}
+
+function buildRangeBar(comp) {
+  const bar = document.createElement('div');
+  bar.className = RANGE_BAR_CLASS;
+  const style = document.createElement('style');
+  style.textContent = RANGE_BAR_CSS;
+  bar.appendChild(style);
+
+  const dateField = (text, className, value) => {
+    const label = document.createElement('label');
+    label.append(text);
+    const input = document.createElement('input');
+    input.type = 'date';
+    input.className = className;
+    input.value = value || '';
+    label.appendChild(input);
+    bar.appendChild(label);
+  };
+  // Start on the range the site is showing (the last 30 days when it opens).
+  dateField('From', 'pn-from', comp.fromDate);
+  dateField('To', 'pn-to', comp.toDate);
+
+  const button = (text, className, onClick) => {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.textContent = text;
+    el.className = className;
+    el.addEventListener('click', onClick);
+    bar.appendChild(el);
+    return el;
+  };
+  button('APPLY', 'pn-apply', () => {
+    const range = readBarRange();
+    if (!range) return;
+    setStatus('');
+    applyRange(range.fromDate, range.toDate);
+  });
+  button('GET DATA', 'pn-get pn-primary', () => {
+    const range = readBarRange();
+    if (range) getData(range.fromDate, range.toDate);
+  });
+  button('COPY', 'pn-copy', async () => {
+    try {
+      await navigator.clipboard.writeText(lastCopyText);
+      showCopyButton(false);
+      setStatus('Copied.');
+      showToast(COPIED_TOAST);
+    } catch (err) {
+      setStatus('The browser did not allow copying.', true);
+    }
+  }).hidden = true;
+
+  const status = document.createElement('div');
+  status.className = 'pn-status';
+  bar.appendChild(status);
+  return bar;
+}
+
+// Keeps the bar where the site's FILTER button was, and fetches today's data
+// once when the page was opened by the top strip's GET DATA button.
+function syncStatementBar() {
+  if (location.pathname !== STATEMENT_PATH) return;
+  const slot = document.querySelector('app-account-statement .date-status-filter');
+  if (!slot || slot.querySelector(`.${RANGE_BAR_CLASS}`)) return;
+  const comp = findStatementComponent();
+  if (!comp) return;
+  slot.insertBefore(buildRangeBar(comp), slot.firstChild);
+
+  if (sessionStorage.getItem(GET_DATA_FLAG)) {
+    sessionStorage.removeItem(GET_DATA_FLAG);
+    const today = todayIso();
+    getData(today, today);
+  }
+}
+
+function sync() {
+  tryFill();
+  syncBankBar();
+  syncTopBar();
+  syncStatementBar();
+}
+
+// The app renders after load and changes route without reloading, so watch the
+// DOM and re-check, at most once per animation frame.
+let scheduled = false;
+new MutationObserver(() => {
+  if (scheduled) return;
+  scheduled = true;
+  requestAnimationFrame(() => {
+    scheduled = false;
+    sync();
+  });
+}).observe(document.documentElement, { childList: true, subtree: true });
+
+sync();
