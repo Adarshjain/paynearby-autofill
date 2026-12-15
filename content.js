@@ -1102,6 +1102,8 @@ const WITHDRAWALS_CSS = `
 .${WITHDRAWALS_CLASS} .pn-totals { display: flex; flex-wrap: wrap; gap: 12px; }
 .${WITHDRAWALS_CLASS} .pn-total { min-width: 190px; padding: 12px 16px; border-radius: 6px; background: #f3f6fa; }
 .${WITHDRAWALS_CLASS} .pn-total.pn-ours { background: #eaf5e4; }
+.${WITHDRAWALS_CLASS} .pn-total.pn-deposit { background: #fdecea; }
+.${WITHDRAWALS_CLASS} .pn-total.pn-deposit div, .${WITHDRAWALS_CLASS} .pn-total.pn-deposit strong { color: #c0392b; }
 .${WITHDRAWALS_CLASS} .pn-total div { color: #4a5568; }
 .${WITHDRAWALS_CLASS} .pn-total strong { display: block; margin-top: 4px; font-size: 22px; font-weight: 600; }
 .${WITHDRAWALS_CLASS} .pn-list { flex: 1 1 360px; max-height: 320px; overflow: auto; border: 1px solid #e3e7ee; border-radius: 6px; }
@@ -1206,7 +1208,7 @@ function showDataPanel(summary, withdrawals, fromDate, toDate) {
   };
   total('Total amount withdrawn', withdrawals.totalAmount, '');
   // Deposits are rare: the box is there only on a day that has one.
-  if (deposits) total('Total amount deposited', summary.detail.deposits, '');
+  if (deposits) total('Total amount deposited', summary.detail.deposits, 'pn-deposit');
   total('Total commission', withdrawals.totalCommission, 'pn-ours');
   layout.appendChild(totals);
   if (!withdrawals.rows.length) {
