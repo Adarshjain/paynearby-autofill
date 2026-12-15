@@ -6,9 +6,9 @@ A personal Chrome extension for the PayNearby retailer portal
 - Login page: fills the mobile number and password (you click LOGIN).
 - AEPS page: mobile number autofill, bank buttons, F3 / F5 / F6 shortcuts.
 - Top strip on every page: wallet balances and a GET DATA button.
-- Account statement: date range bar with APPLY & GET DATA (shows the range,
-  copies its figures as JSON), a table of the figures behind the copied data,
-  and a withdrawal commission table.
+- Account statement: opens on today, date range bar with APPLY & GET DATA
+  (shows the range, copies its figures as JSON), and a withdrawal commission
+  table.
 
 ## Set up
 

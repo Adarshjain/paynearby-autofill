@@ -797,7 +797,7 @@ function roundMoney(value) {
 
 // Turns the lines of both ledgers into the totals that get copied. The five
 // totals the cashbook reads are worked out from the separate figures in
-// `detail`, which the page shows one by one:
+// `detail`:
 //   principal = withdrawals − deposits
 //   comission = withdrawal commission + deposit commission
 //   charges   = service charges − fee waivers
@@ -1111,16 +1111,7 @@ const WITHDRAWALS_CSS = `
 .${WITHDRAWALS_CLASS} th { position: sticky; top: 0; background: #f3f6fa; color: #4a5568; font-weight: 600; }
 .${WITHDRAWALS_CLASS} td { border-top: 1px solid #edf0f5; font-variant-numeric: tabular-nums; }
 .${WITHDRAWALS_CLASS} .pn-empty { margin: 0; color: #4a5568; }
-.${WITHDRAWALS_CLASS} h3.pn-next { margin-top: 20px; }
-.${WITHDRAWALS_CLASS} .pn-breakdown { width: auto; min-width: 520px; border: 1px solid #e3e7ee; border-radius: 6px; border-collapse: separate; border-spacing: 0; }
-.${WITHDRAWALS_CLASS} .pn-breakdown th { position: static; }
-.${WITHDRAWALS_CLASS} .pn-breakdown th:nth-child(2), .${WITHDRAWALS_CLASS} .pn-breakdown td:nth-child(2) { text-align: right; }
-.${WITHDRAWALS_CLASS} .pn-breakdown th:nth-child(3) { text-align: left; }
-.${WITHDRAWALS_CLASS} .pn-breakdown tr.pn-group-start td { border-top-color: #d5dae4; }
-.${WITHDRAWALS_CLASS} .pn-breakdown td.pn-copied { text-align: left; vertical-align: middle; background: #eaf5e4; border-left: 1px solid #e3e7ee; }
-.${WITHDRAWALS_CLASS} .pn-breakdown td.pn-copied span { margin-right: 8px; color: #4a5568; }
-.${WITHDRAWALS_CLASS} .pn-breakdown td.pn-copied strong { font-weight: 600; }
-.${WITHDRAWALS_CLASS} .pn-unmatched { margin-top: 12px; padding: 10px 12px; border-radius: 6px; background: #fdf3e1; }
+.${WITHDRAWALS_CLASS} .pn-unmatched { margin-bottom: 16px; padding: 10px 12px; border-radius: 6px; background: #fdf3e1; }
 .${WITHDRAWALS_CLASS} .pn-unmatched ul { margin: 6px 0 0; padding-left: 18px; }
 `;
 
@@ -1160,64 +1151,6 @@ function formatMoney(value) {
   return value < 0 ? `− ${text}` : text;
 }
 
-// The separate figures behind each copied total, in the order they are shown.
-// A figure marked `rare` is left out when the range has no such line.
-function breakdownGroups(summary) {
-  const { detail, counts } = summary;
-  const counted = (label, field) => `${label} (${counts[field]})`;
-  return [
-    {
-      key: 'principal',
-      rows: [
-        { label: counted('Withdrawals', 'withdrawals'), value: detail.withdrawals },
-        { label: counted('Deposits', 'deposits'), value: -detail.deposits, rare: !counts.deposits },
-      ],
-    },
-    {
-      key: 'comission',
-      rows: [
-        { label: 'Withdrawal commission', value: detail.withdrawalComission },
-        { label: 'Deposit commission', value: detail.depositComission, rare: !counts.depositComission },
-      ],
-    },
-    { key: 'bonus', rows: [{ label: counted('Mini statement bonus', 'bonus'), value: detail.bonus }] },
-    {
-      key: 'charges',
-      rows: [
-        { label: counted('Service charges', 'chargesPaid'), value: detail.chargesPaid },
-        { label: counted('Fee waivers', 'feeWaiver'), value: -detail.feeWaiver, rare: !counts.feeWaiver },
-      ],
-    },
-    { key: 'tdsTotal', rows: [{ label: 'TDS held back (2%)', value: summary.tdsTotal }] },
-  ];
-}
-
-// Every figure on its own line, with the copied total it goes into beside it.
-function buildBreakdown(summary) {
-  const table = panelEl('table', 'pn-breakdown');
-  const headRow = panelEl('tr');
-  for (const title of ['On the ledger', 'Amount', 'Copied as']) headRow.appendChild(panelEl('th', '', title));
-  table.appendChild(panelEl('thead')).appendChild(headRow);
-  const body = table.appendChild(panelEl('tbody'));
-  for (const group of breakdownGroups(summary)) {
-    const rows = group.rows.filter((row) => !row.rare);
-    rows.forEach((row, index) => {
-      const tr = panelEl('tr', index === 0 ? 'pn-group-start' : '');
-      tr.appendChild(panelEl('td', '', row.label));
-      tr.appendChild(panelEl('td', '', formatMoney(row.value)));
-      if (index === 0) {
-        const copied = panelEl('td', 'pn-copied');
-        copied.rowSpan = rows.length;
-        copied.appendChild(panelEl('span', '', group.key));
-        copied.appendChild(panelEl('strong', '', formatMoney(summary[group.key])));
-        tr.appendChild(copied);
-      }
-      body.appendChild(tr);
-    });
-  }
-  return table;
-}
-
 // Lines no rule knows: they are in none of the totals, so they are listed.
 const UNMATCHED_SHOWN = 10;
 
@@ -1236,9 +1169,9 @@ function buildUnmatched(unmatched) {
   return box;
 }
 
-// Shows, between the bar and the site's table, the figures behind the copied
-// data and then our commission on the withdrawals, replacing what an earlier
-// run showed.
+// Shows, between the bar and the site's table, our commission on the
+// withdrawals and the amount deposited, replacing what an earlier run showed.
+// Lines no rule knows are listed first.
 function showDataPanel(summary, withdrawals, fromDate, toDate) {
   removeWithdrawalsPanel();
   const header = document.querySelector('app-account-statement .service-header');
@@ -1247,21 +1180,17 @@ function showDataPanel(summary, withdrawals, fromDate, toDate) {
 
   const panel = el('div', WITHDRAWALS_CLASS);
   panel.appendChild(el('style', '', WITHDRAWALS_CSS));
-
-  const manyDays = fromDate !== toDate;
-  const days = manyDays ? `${formatDay(fromDate)} to ${formatDay(toDate)}` : formatDay(fromDate);
-
-  const dataHeading = el('h3', '', 'Copied data ');
-  dataHeading.appendChild(el('span', '', `· ${days}`));
-  panel.appendChild(dataHeading);
-  panel.appendChild(buildBreakdown(summary));
   if (summary.unmatched.length) panel.appendChild(buildUnmatched(summary.unmatched));
 
-  const heading = el('h3', 'pn-next', 'Withdrawal commission ');
-  heading.appendChild(el('span', '', `· ${withdrawals.rows.length} withdrawal(s)`));
+  const manyDays = fromDate !== toDate;
+  const deposits = summary.counts.deposits;
+  const heading = el('h3', '', 'Withdrawal commission ');
+  const days = manyDays ? `${formatDay(fromDate)} to ${formatDay(toDate)}` : formatDay(fromDate);
+  const depositNote = deposits ? ` · ${deposits} deposit(s)` : '';
+  heading.appendChild(el('span', '', `· ${days} · ${withdrawals.rows.length} withdrawal(s)${depositNote}`));
   panel.appendChild(heading);
 
-  if (!withdrawals.rows.length) {
+  if (!withdrawals.rows.length && !deposits) {
     panel.appendChild(el('p', 'pn-empty', 'No withdrawals in this range.'));
     header.insertAdjacentElement('afterend', panel);
     return;
@@ -1276,8 +1205,15 @@ function showDataPanel(summary, withdrawals, fromDate, toDate) {
     totals.appendChild(box);
   };
   total('Total amount withdrawn', withdrawals.totalAmount, '');
+  // Deposits are rare: the box is there only on a day that has one.
+  if (deposits) total('Total amount deposited', summary.detail.deposits, '');
   total('Total commission', withdrawals.totalCommission, 'pn-ours');
   layout.appendChild(totals);
+  if (!withdrawals.rows.length) {
+    panel.appendChild(layout);
+    header.insertAdjacentElement('afterend', panel);
+    return;
+  }
 
   const table = el('table');
   const headRow = el('tr');
@@ -1353,7 +1289,7 @@ async function getData(fromDate, toDate) {
   }
 }
 
-function buildRangeBar(comp) {
+function buildRangeBar(fromDate, toDate) {
   const bar = document.createElement('div');
   bar.className = RANGE_BAR_CLASS;
   const style = document.createElement('style');
@@ -1370,9 +1306,8 @@ function buildRangeBar(comp) {
     label.appendChild(input);
     bar.appendChild(label);
   };
-  // Start on the range the site is showing (the last 30 days when it opens).
-  dateField('From', 'pn-from', comp.fromDate);
-  dateField('To', 'pn-to', comp.toDate);
+  dateField('From', 'pn-from', fromDate);
+  dateField('To', 'pn-to', toDate);
 
   const button = (text, className, onClick) => {
     const el = document.createElement('button');
@@ -1404,20 +1339,33 @@ function buildRangeBar(comp) {
   return bar;
 }
 
-// Keeps the bar where the site's FILTER button was, and fetches today's data
-// once when the page was opened by the top strip's GET DATA button.
+// Set on the statement component once the page has been put on today, so a
+// bar that is built again later keeps the range chosen since.
+const OPENED_MARK = 'pnAutofillOpened';
+
+// Keeps the bar where the site's FILTER button was. When the page opens, the
+// bar and the table start on today (the site itself opens on the last 30
+// days), and today's data is fetched as well if the top strip's GET DATA
+// button brought us here.
 function syncStatementBar() {
   if (location.pathname !== STATEMENT_PATH) return;
   const slot = document.querySelector('app-account-statement .date-status-filter');
   if (!slot || slot.querySelector(`.${RANGE_BAR_CLASS}`)) return;
   const comp = findStatementComponent();
   if (!comp) return;
-  slot.insertBefore(buildRangeBar(comp), slot.firstChild);
+  if (comp[OPENED_MARK]) {
+    slot.insertBefore(buildRangeBar(comp.fromDate, comp.toDate), slot.firstChild);
+    return;
+  }
+  comp[OPENED_MARK] = true;
+  const today = todayIso();
+  slot.insertBefore(buildRangeBar(today, today), slot.firstChild);
 
   if (sessionStorage.getItem(GET_DATA_FLAG)) {
     sessionStorage.removeItem(GET_DATA_FLAG);
-    const today = todayIso();
     getData(today, today);
+  } else {
+    applyRange(today, today);
   }
 }
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PayNearby autofill",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "PayNearby retailer portal helper: login autofill, AEPS autofill, bank buttons, function key shortcuts, and Get Data.",
   "content_scripts": [
     {
