@@ -755,7 +755,7 @@ function syncTopBar() {
 }
 
 // ---- Reports: on the account statement, an always-visible date range with
-// ---- APPLY and GET DATA ----
+// ---- one APPLY & GET DATA button ----
 
 // -- What the data means --
 
@@ -763,17 +763,22 @@ function syncTopBar() {
 const LEDGERS = { main: 0, settlement: 6 };
 
 // How each ledger line is counted, decided by its remarks. The first rule that
-// matches wins. `field` is where the amount goes in the copied data (null: the
-// line is left out on purpose), `column` is which side of the line to read.
-// `net` marks amounts the portal pays after its deduction: they are raised back
-// to the full amount, and the difference is added to tdsTotal.
+// matches wins. `field` is the figure the amount is added to (null: the line is
+// left out on purpose), `column` is which side of the line to read. `net` marks
+// amounts the portal pays after its deduction: they are raised back to the full
+// amount, and the difference is added to tdsTotal.
 const WITHDRAWAL_REMARKS = /^AEPS_CashWithdrawal_Amount_CR/i;
 
 const LINE_RULES = [
-  { remarks: WITHDRAWAL_REMARKS, field: 'principal', column: 'credit' },
-  { remarks: /^AEPS_CashWithdrawal_NetCommission_CR/i, field: 'comission', column: 'credit', net: true },
+  { remarks: WITHDRAWAL_REMARKS, field: 'withdrawals', column: 'credit' },
+  { remarks: /^AEPS_CashWithdrawal_NetCommission_CR/i, field: 'withdrawalComission', column: 'credit', net: true },
+  // A customer paying cash into a bank account: the wallet goes down.
+  { remarks: /^AEPS_CashDeposit_Amount_DR/i, field: 'deposits', column: 'debit' },
+  { remarks: /^AEPS_CashDeposit_NetCommission_CR/i, field: 'depositComission', column: 'credit', net: true },
   { remarks: /^AEPS_MiniStatement_NetCommission_CR/i, field: 'bonus', column: 'credit', net: true },
-  { remarks: /ServiceCharge/i, field: 'charges', column: 'debit' },
+  { remarks: /ServiceCharge/i, field: 'chargesPaid', column: 'debit' },
+  // A service charge the portal gives back.
+  { remarks: /FeeWaiver/i, field: 'feeWaiver', column: 'credit' },
   // Money sent out to the bank account: not part of the copied data.
   { remarks: /MoveToBank_.*_Amount/i, field: null },
   // Money moved between the two ledgers: it never leaves the PayNearby account.
@@ -790,9 +795,21 @@ function roundMoney(value) {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-// Turns the lines of both ledgers into the totals that get copied.
+// Turns the lines of both ledgers into the totals that get copied. The five
+// totals the cashbook reads are worked out from the separate figures in
+// `detail`, which the page shows one by one:
+//   principal = withdrawals − deposits
+//   comission = withdrawal commission + deposit commission
+//   charges   = service charges − fee waivers
 function summariseLedgers(linesByLedger, fromDate, toDate) {
-  const totals = { principal: 0, comission: 0, bonus: 0, charges: 0, tdsTotal: 0 };
+  const detail = {};
+  const counts = {};
+  for (const rule of LINE_RULES) {
+    if (!rule.field) continue;
+    detail[rule.field] = 0;
+    counts[rule.field] = 0;
+  }
+  let tdsTotal = 0;
   const unmatched = [];
   for (const [ledger, lines] of Object.entries(linesByLedger)) {
     for (const line of lines) {
@@ -803,17 +820,30 @@ function summariseLedgers(linesByLedger, fromDate, toDate) {
       }
       if (!rule.field) continue;
       const amount = Number(line[rule.column]) || 0;
+      counts[rule.field] += 1;
       if (rule.net) {
         const full = roundMoney(amount / NET_SHARE);
-        totals[rule.field] += full;
-        totals.tdsTotal += full - amount;
+        detail[rule.field] += full;
+        tdsTotal += full - amount;
       } else {
-        totals[rule.field] += amount;
+        detail[rule.field] += amount;
       }
     }
   }
-  for (const key of Object.keys(totals)) totals[key] = roundMoney(totals[key]);
-  return { source: 'paynearby', fromDate, toDate, ...totals, unmatched };
+  for (const key of Object.keys(detail)) detail[key] = roundMoney(detail[key]);
+  return {
+    source: 'paynearby',
+    fromDate,
+    toDate,
+    principal: roundMoney(detail.withdrawals - detail.deposits),
+    comission: roundMoney(detail.withdrawalComission + detail.depositComission),
+    bonus: detail.bonus,
+    charges: roundMoney(detail.chargesPaid - detail.feeWaiver),
+    tdsTotal: roundMoney(tdsTotal),
+    detail,
+    counts,
+    unmatched,
+  };
 }
 
 // -- Our own commission on withdrawals --
@@ -1081,6 +1111,17 @@ const WITHDRAWALS_CSS = `
 .${WITHDRAWALS_CLASS} th { position: sticky; top: 0; background: #f3f6fa; color: #4a5568; font-weight: 600; }
 .${WITHDRAWALS_CLASS} td { border-top: 1px solid #edf0f5; font-variant-numeric: tabular-nums; }
 .${WITHDRAWALS_CLASS} .pn-empty { margin: 0; color: #4a5568; }
+.${WITHDRAWALS_CLASS} h3.pn-next { margin-top: 20px; }
+.${WITHDRAWALS_CLASS} .pn-breakdown { width: auto; min-width: 520px; border: 1px solid #e3e7ee; border-radius: 6px; border-collapse: separate; border-spacing: 0; }
+.${WITHDRAWALS_CLASS} .pn-breakdown th { position: static; }
+.${WITHDRAWALS_CLASS} .pn-breakdown th:nth-child(2), .${WITHDRAWALS_CLASS} .pn-breakdown td:nth-child(2) { text-align: right; }
+.${WITHDRAWALS_CLASS} .pn-breakdown th:nth-child(3) { text-align: left; }
+.${WITHDRAWALS_CLASS} .pn-breakdown tr.pn-group-start td { border-top-color: #d5dae4; }
+.${WITHDRAWALS_CLASS} .pn-breakdown td.pn-copied { text-align: left; vertical-align: middle; background: #eaf5e4; border-left: 1px solid #e3e7ee; }
+.${WITHDRAWALS_CLASS} .pn-breakdown td.pn-copied span { margin-right: 8px; color: #4a5568; }
+.${WITHDRAWALS_CLASS} .pn-breakdown td.pn-copied strong { font-weight: 600; }
+.${WITHDRAWALS_CLASS} .pn-unmatched { margin-top: 12px; padding: 10px 12px; border-radius: 6px; background: #fdf3e1; }
+.${WITHDRAWALS_CLASS} .pn-unmatched ul { margin: 6px 0 0; padding-left: 18px; }
 `;
 
 function formatRupees(value) {
@@ -1106,27 +1147,118 @@ function removeWithdrawalsPanel() {
   document.querySelectorAll(`.${WITHDRAWALS_CLASS}`).forEach((el) => el.remove());
 }
 
-// Shows the totals and the list of withdrawals between the bar and the site's
-// table, replacing what an earlier GET DATA showed.
-function showWithdrawals(withdrawals, fromDate, toDate) {
+function panelEl(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// Rupees with paise, and a minus sign for money going the other way.
+function formatMoney(value) {
+  const text = '₹' + Math.abs(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return value < 0 ? `− ${text}` : text;
+}
+
+// The separate figures behind each copied total, in the order they are shown.
+// A figure marked `rare` is left out when the range has no such line.
+function breakdownGroups(summary) {
+  const { detail, counts } = summary;
+  const counted = (label, field) => `${label} (${counts[field]})`;
+  return [
+    {
+      key: 'principal',
+      rows: [
+        { label: counted('Withdrawals', 'withdrawals'), value: detail.withdrawals },
+        { label: counted('Deposits', 'deposits'), value: -detail.deposits, rare: !counts.deposits },
+      ],
+    },
+    {
+      key: 'comission',
+      rows: [
+        { label: 'Withdrawal commission', value: detail.withdrawalComission },
+        { label: 'Deposit commission', value: detail.depositComission, rare: !counts.depositComission },
+      ],
+    },
+    { key: 'bonus', rows: [{ label: counted('Mini statement bonus', 'bonus'), value: detail.bonus }] },
+    {
+      key: 'charges',
+      rows: [
+        { label: counted('Service charges', 'chargesPaid'), value: detail.chargesPaid },
+        { label: counted('Fee waivers', 'feeWaiver'), value: -detail.feeWaiver, rare: !counts.feeWaiver },
+      ],
+    },
+    { key: 'tdsTotal', rows: [{ label: 'TDS held back (2%)', value: summary.tdsTotal }] },
+  ];
+}
+
+// Every figure on its own line, with the copied total it goes into beside it.
+function buildBreakdown(summary) {
+  const table = panelEl('table', 'pn-breakdown');
+  const headRow = panelEl('tr');
+  for (const title of ['On the ledger', 'Amount', 'Copied as']) headRow.appendChild(panelEl('th', '', title));
+  table.appendChild(panelEl('thead')).appendChild(headRow);
+  const body = table.appendChild(panelEl('tbody'));
+  for (const group of breakdownGroups(summary)) {
+    const rows = group.rows.filter((row) => !row.rare);
+    rows.forEach((row, index) => {
+      const tr = panelEl('tr', index === 0 ? 'pn-group-start' : '');
+      tr.appendChild(panelEl('td', '', row.label));
+      tr.appendChild(panelEl('td', '', formatMoney(row.value)));
+      if (index === 0) {
+        const copied = panelEl('td', 'pn-copied');
+        copied.rowSpan = rows.length;
+        copied.appendChild(panelEl('span', '', group.key));
+        copied.appendChild(panelEl('strong', '', formatMoney(summary[group.key])));
+        tr.appendChild(copied);
+      }
+      body.appendChild(tr);
+    });
+  }
+  return table;
+}
+
+// Lines no rule knows: they are in none of the totals, so they are listed.
+const UNMATCHED_SHOWN = 10;
+
+function buildUnmatched(unmatched) {
+  const box = panelEl('div', 'pn-unmatched');
+  box.appendChild(panelEl('strong', '', `${unmatched.length} line(s) not recognised and left out of the copied data:`));
+  const list = box.appendChild(panelEl('ul'));
+  for (const line of unmatched.slice(0, UNMATCHED_SHOWN)) {
+    const credit = Number(line.credit) || 0;
+    const amount = credit ? formatMoney(credit) : formatMoney(-(Number(line.debit) || 0));
+    list.appendChild(panelEl('li', '', `${line.ledger} ledger · ${line.remarks} · ${amount}`));
+  }
+  if (unmatched.length > UNMATCHED_SHOWN) {
+    list.appendChild(panelEl('li', '', `and ${unmatched.length - UNMATCHED_SHOWN} more`));
+  }
+  return box;
+}
+
+// Shows, between the bar and the site's table, the figures behind the copied
+// data and then our commission on the withdrawals, replacing what an earlier
+// run showed.
+function showDataPanel(summary, withdrawals, fromDate, toDate) {
   removeWithdrawalsPanel();
   const header = document.querySelector('app-account-statement .service-header');
   if (!header) return;
-
-  const el = (tag, className, text) => {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  };
+  const el = panelEl;
 
   const panel = el('div', WITHDRAWALS_CLASS);
   panel.appendChild(el('style', '', WITHDRAWALS_CSS));
 
   const manyDays = fromDate !== toDate;
-  const heading = el('h3', '', 'Withdrawal commission ');
   const days = manyDays ? `${formatDay(fromDate)} to ${formatDay(toDate)}` : formatDay(fromDate);
-  heading.appendChild(el('span', '', `· ${days} · ${withdrawals.rows.length} withdrawal(s)`));
+
+  const dataHeading = el('h3', '', 'Copied data ');
+  dataHeading.appendChild(el('span', '', `· ${days}`));
+  panel.appendChild(dataHeading);
+  panel.appendChild(buildBreakdown(summary));
+  if (summary.unmatched.length) panel.appendChild(buildUnmatched(summary.unmatched));
+
+  const heading = el('h3', 'pn-next', 'Withdrawal commission ');
+  heading.appendChild(el('span', '', `· ${withdrawals.rows.length} withdrawal(s)`));
   panel.appendChild(heading);
 
   if (!withdrawals.rows.length) {
@@ -1168,7 +1300,7 @@ function showWithdrawals(withdrawals, fromDate, toDate) {
   header.insertAdjacentElement('afterend', panel);
 }
 
-// APPLY: show the chosen range in the table.
+// Shows the chosen range in the site's table.
 async function applyRange(fromDate, toDate) {
   const comp = await waitFor(findStatementComponent, 15000);
   if (!comp) {
@@ -1182,9 +1314,9 @@ async function applyRange(fromDate, toDate) {
   return comp;
 }
 
-// GET DATA, from this page's button or the one in the top strip: show
-// the range, collect both ledgers for it, show our commission on the
-// withdrawals, and copy the totals as JSON.
+// APPLY & GET DATA on this page, or GET DATA in the top strip: show the
+// range, collect both ledgers for it, show the figures and our commission on
+// the withdrawals, and copy the totals as JSON.
 let gettingData = false;
 
 async function getData(fromDate, toDate) {
@@ -1200,7 +1332,7 @@ async function getData(fromDate, toDate) {
       fetchLedger(comp, LEDGERS.settlement, fromDate, toDate),
     ]);
     const summary = summariseLedgers({ main, settlement }, fromDate, toDate);
-    showWithdrawals(listWithdrawals({ main, settlement }), fromDate, toDate);
+    showDataPanel(summary, listWithdrawals({ main, settlement }), fromDate, toDate);
     const described = describeSummary(summary, main.length + settlement.length);
     lastCopyText = JSON.stringify(summary);
     try {
@@ -1251,13 +1383,7 @@ function buildRangeBar(comp) {
     bar.appendChild(el);
     return el;
   };
-  button('APPLY', 'pn-apply', () => {
-    const range = readBarRange();
-    if (!range) return;
-    setStatus('');
-    applyRange(range.fromDate, range.toDate);
-  });
-  button('GET DATA', 'pn-get pn-primary', () => {
+  button('APPLY & GET DATA', 'pn-get pn-primary', () => {
     const range = readBarRange();
     if (range) getData(range.fromDate, range.toDate);
   });
