@@ -1714,11 +1714,81 @@ function syncStatementBar() {
   }
 }
 
+// ---- AEPS location QR: sent on WhatsApp (see background.js for the numbers) ----
+
+const QR_CANVAS = 'mat-dialog-container lib-qr-geofencing-verification canvas';
+// A QR that is replaced while the dialog stays open is sent again, up to this
+// many times per dialog.
+const QR_SENDS_PER_DIALOG = 3;
+let qrDialog = null;
+let qrSent = new Set();
+let qrTimer = null;
+
+function syncQrShare() {
+  const canvas = onAepsPage() ? document.querySelector(QR_CANVAS) : null;
+  if (!canvas) {
+    qrDialog = null;
+    return;
+  }
+  const dialog = canvas.closest('mat-dialog-container');
+  if (dialog !== qrDialog) {
+    qrDialog = dialog;
+    qrSent = new Set();
+  }
+  if (qrTimer || qrSent.size >= QR_SENDS_PER_DIALOG) return;
+  // Give the QR a moment to finish drawing.
+  qrTimer = setTimeout(() => {
+    qrTimer = null;
+    shareQr(canvas);
+  }, 1000);
+}
+
+function shareQr(canvas) {
+  if (!canvas.isConnected || !canvas.width || !canvas.height) return;
+  let image;
+  try {
+    image = canvas.toDataURL('image/png');
+  } catch (error) {
+    console.warn(LOG, 'could not read the location QR', error);
+    return;
+  }
+  const blank = document.createElement('canvas');
+  blank.width = canvas.width;
+  blank.height = canvas.height;
+  if (image === blank.toDataURL('image/png') || qrSent.has(image)) return;
+  qrSent.add(image);
+  console.log(LOG, 'location QR shown, sending it on WhatsApp');
+  window.postMessage({ type: 'pn-autofill-qr', image }, location.origin);
+}
+
+// The QR is redrawn without the page changing around it, so look again now and then.
+setInterval(syncQrShare, 3000);
+
+// How the WhatsApp send went, from bridge.js.
+window.addEventListener('message', (event) => {
+  if (event.source !== window || !event.data || event.data.type !== 'pn-autofill-qr-status') return;
+  const status = event.data;
+  if (status.stage === 'started') {
+    if (status.ok) showToast(`Location QR: sending on WhatsApp to ${status.count}`);
+    else if (status.reason === 'no WhatsApp numbers set') console.log(LOG, 'location QR not sent: no WhatsApp numbers set in background.js');
+    else showToast(`Location QR not sent on WhatsApp: ${status.reason}`);
+    return;
+  }
+  const failed = Array.isArray(status.failed) ? status.failed : [];
+  if (failed.length) console.warn(LOG, 'location QR not sent to:', failed);
+  showToast(
+    failed.length
+      ? `Location QR sent on WhatsApp to ${status.sent}, failed for ${failed.length} (${failed.join('; ')})`
+      : `Location QR sent on WhatsApp to ${status.sent}`,
+  );
+});
+
 function sync() {
   tryFill();
   syncBankBar();
   syncResultBar();
   syncDepositOption();
+  syncQrShare();
   syncTopBar();
   syncStatementBar();
 }

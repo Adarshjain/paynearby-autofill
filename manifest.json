@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "PayNearby autofill",
-  "version": "0.15.4",
-  "description": "PayNearby retailer portal helper: login autofill, AEPS autofill, bank buttons, function key shortcuts, and Get Data.",
+  "version": "0.16.0",
+  "description": "PayNearby retailer portal helper: login autofill, AEPS autofill, bank buttons, function key shortcuts, Get Data, Settle, and the location QR on WhatsApp.",
   "content_scripts": [
     {
       "matches": [
@@ -16,6 +16,15 @@
     },
     {
       "matches": [
+        "https://retailerportal.paynearby.in/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
         "https://neoauth-k8s.paynearby.in/*"
       ],
       "js": [
@@ -23,6 +32,24 @@
         "login.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://web.whatsapp.com/*"
+      ],
+      "js": [
+        "whatsapp.js"
+      ],
+      "run_at": "document_idle"
     }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://web.whatsapp.com/*"
   ]
 }
