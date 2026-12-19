@@ -39,13 +39,25 @@ function loginScreenShown() {
   return /log ?in to whatsapp|link with phone|scan.*(phone|qr)/i.test(document.body.innerText.slice(0, 3000)) && !document.querySelector('#side');
 }
 
-// The send button of the image preview (several names across WhatsApp versions).
+// The send button of the image preview: labelled "Send 1 selected" (older
+// versions: "Send", or only a send icon). The chat's own send button, in the
+// footer, is left out.
 function findSendButton() {
-  const icon = document.querySelector(
-    '[data-icon="send"], [data-icon="wds-ic-send-filled"], [aria-label="Send"][role="button"], button[aria-label="Send"]',
+  const candidates = [
+    ...document.querySelectorAll('[role="button"][aria-label^="Send"], button[aria-label^="Send"]'),
+    ...[...document.querySelectorAll('[data-icon="send"], [data-icon="wds-ic-send-filled"]')].map(
+      (icon) => icon.closest('[role="button"], button') || icon,
+    ),
+  ];
+  return candidates.find((el) => isVisible(el) && !el.closest('#main footer')) || null;
+}
+
+// A message still uploading shows a clock: "Pending" (older versions: a msg-time icon).
+function uploadPending() {
+  return (
+    Boolean(document.querySelector('#main [data-icon="msg-time"]')) ||
+    [...document.querySelectorAll('#main [aria-label]')].some((el) => /^pending$/i.test(el.getAttribute('aria-label').trim()))
   );
-  if (!icon || !isVisible(icon)) return null;
-  return icon.closest('[role="button"], button') || icon;
 }
 
 // The caption box of the image preview: an editable box outside the chat's footer.
@@ -84,7 +96,7 @@ async function sendImage(job) {
   // chat cannot cut the upload short.
   await waitFor(() => !findSendButton(), 15000);
   await sleep(1500);
-  await waitFor(() => !document.querySelector('#main [data-icon="msg-time"]'), 30000);
+  if (!(await waitFor(() => !uploadPending(), 30000))) return { ok: false, reason: 'still uploading after 30 seconds' };
   return { ok: true };
 }
 
