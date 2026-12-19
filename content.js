@@ -583,15 +583,14 @@ nativeAddEventListener.call(
 // the same, and take their places; the site's three stay on the page, hidden,
 // because that is how the result screen is recognised.
 
-const OUR_BUTTON_CLASS = 'pn-autofill-ours';
-const HIDDEN_CLASS = 'pn-autofill-hidden';
-const RESULT_STYLE_ID = 'pn-autofill-result-style';
+// Marks our copies (an attribute, which the site does not rewrite).
+const OUR_BUTTON_ATTR = 'data-pn-autofill';
 
 // A button of the site's (not one of ours) whose text matches.
 function buttonWithText(root, pattern) {
   return (
     [...root.querySelectorAll('button')].find(
-      (b) => !b.classList.contains(OUR_BUTTON_CLASS) && pattern.test(b.textContent.trim()),
+      (b) => !b.hasAttribute(OUR_BUTTON_ATTR) && pattern.test(b.textContent.trim()),
     ) || null
   );
 }
@@ -706,9 +705,7 @@ const RESULT_BUTTONS = [
 function syncDepositOption() {
   if (!onAepsPage()) return;
   for (const radio of document.querySelectorAll('lib-aeps-main .transaction-details mat-radio-button')) {
-    if (radio.classList.contains(HIDDEN_CLASS) || !/cash deposit/i.test(radio.textContent)) continue;
-    addHiddenStyle();
-    radio.classList.add(HIDDEN_CLASS);
+    if (/cash deposit/i.test(radio.textContent)) hideElement(radio);
   }
 }
 
@@ -725,12 +722,11 @@ function setButtonLabel(button, label) {
   if (!labelled) button.textContent = label;
 }
 
-function addHiddenStyle() {
-  if (document.getElementById(RESULT_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = RESULT_STYLE_ID;
-  style.textContent = `.${HIDDEN_CLASS} { display: none !important; }`;
-  document.head.appendChild(style);
+// Hides one of the site's elements. An inline style, because the site
+// rewrites the classes of its buttons when it redraws them, which would drop a
+// class of ours. Applied again on every check, so a redraw cannot bring it back.
+function hideElement(el) {
+  if (el.style.getPropertyValue('display') !== 'none') el.style.setProperty('display', 'none', 'important');
 }
 
 // On the result screen: hide the site's REPEAT / NEW / GO HOME and put a copy
@@ -738,15 +734,15 @@ function addHiddenStyle() {
 function syncResultBar() {
   const screen = onAepsPage() ? findResultScreen() : null;
   if (!screen) return;
-  addHiddenStyle();
   for (const spec of RESULT_BUTTONS) {
     const site = buttonWithText(screen, spec.copies);
     if (!site) continue;
+    hideElement(site);
     const next = site.nextElementSibling;
-    if (next && next.classList.contains(OUR_BUTTON_CLASS)) continue;
+    if (next && next.hasAttribute(OUR_BUTTON_ATTR)) continue;
     const ours = site.cloneNode(true);
-    ours.classList.remove(HIDDEN_CLASS);
-    ours.classList.add(OUR_BUTTON_CLASS);
+    ours.style.removeProperty('display');
+    ours.setAttribute(OUR_BUTTON_ATTR, '');
     ours.removeAttribute('id');
     ours.disabled = false;
     ours.title = spec.title;
@@ -756,7 +752,6 @@ function syncResultBar() {
       event.stopPropagation();
       runFlow(spec.flow);
     });
-    site.classList.add(HIDDEN_CLASS);
     site.after(ours);
   }
 }
