@@ -588,6 +588,7 @@ const RESULT_BAR_CSS = `
   color: #fff; background: #1f8a4c; border: 0; border-radius: 6px;
 }
 .${RESULT_BAR_CLASS} button:hover { background: #176d3b; }
+.pn-autofill-hidden { display: none !important; }
 `;
 
 // A button of the site's (not one of ours) whose text matches.
@@ -705,12 +706,24 @@ function buildResultBar() {
   return bar;
 }
 
-// Puts our bar just above the row with the site's REPEAT / NEW / GO HOME.
+// The site's REPEAT / NEW / GO HOME, which our bar replaces. They stay on the
+// page, hidden, because that is how the result screen is recognised.
+const SITE_RESULT_BUTTONS = /^(repeat|new|go home)$/i;
+const HIDDEN_CLASS = 'pn-autofill-hidden';
+
+// Puts our bar just above the row with the site's REPEAT / NEW / GO HOME, and
+// hides those three.
 function syncResultBar() {
   const screen = onAepsPage() ? findResultScreen() : null;
-  if (!screen || screen.querySelector(`.${RESULT_BAR_CLASS}`)) return;
-  const row = buttonWithText(screen, /^new$/i).parentElement;
-  row.parentElement.insertBefore(buildResultBar(), row);
+  if (!screen) return;
+  if (!screen.querySelector(`.${RESULT_BAR_CLASS}`)) {
+    const row = buttonWithText(screen, /^new$/i).parentElement;
+    row.parentElement.insertBefore(buildResultBar(), row);
+  }
+  for (const button of screen.querySelectorAll('button')) {
+    if (button.closest(`.${RESULT_BAR_CLASS}`) || button.classList.contains(HIDDEN_CLASS)) continue;
+    if (SITE_RESULT_BUTTONS.test(button.textContent.trim())) button.classList.add(HIDDEN_CLASS);
+  }
 }
 
 // ---- Top strip: wallet balances and Get Data, on every page ----
