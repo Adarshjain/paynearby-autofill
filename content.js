@@ -571,31 +571,27 @@ nativeAddEventListener.call(
   true,
 );
 
-// ---- Result screen: our WITHDRAW and NEW buttons next to the site's ----
+// ---- Result screen: our WITHDRAW, NEW and CLOSE in place of the site's buttons ----
 
 // The site shows the result inside the dialog that PROCEED opened. Its own
 // buttons end it by closing that dialog with a result the AEPS page acts on:
 // NEW and GO HOME close it with { status: true }, which clears the whole form
 // (GO HOME then also leaves the page). A dialog closed with an empty result
 // makes the page do nothing, so the form keeps its values.
+//
+// Our buttons are copies of the site's REPEAT, NEW and GO HOME, so they look
+// the same, and take their places; the site's three stay on the page, hidden,
+// because that is how the result screen is recognised.
 
-const RESULT_BAR_CLASS = 'pn-autofill-result';
-
-const RESULT_BAR_CSS = `
-.${RESULT_BAR_CLASS} { display: flex; gap: 8px; justify-content: center; margin: 12px 0 4px; }
-.${RESULT_BAR_CLASS} button {
-  font: inherit; font-size: 13px; font-weight: 600; line-height: 1; padding: 10px 16px; cursor: pointer;
-  color: #fff; background: #1f8a4c; border: 0; border-radius: 6px;
-}
-.${RESULT_BAR_CLASS} button:hover { background: #176d3b; }
-.pn-autofill-hidden { display: none !important; }
-`;
+const OUR_BUTTON_CLASS = 'pn-autofill-ours';
+const HIDDEN_CLASS = 'pn-autofill-hidden';
+const RESULT_STYLE_ID = 'pn-autofill-result-style';
 
 // A button of the site's (not one of ours) whose text matches.
 function buttonWithText(root, pattern) {
   return (
     [...root.querySelectorAll('button')].find(
-      (b) => !b.closest(`.${RESULT_BAR_CLASS}`) && pattern.test(b.textContent.trim()),
+      (b) => !b.classList.contains(OUR_BUTTON_CLASS) && pattern.test(b.textContent.trim()),
     ) || null
   );
 }
@@ -643,15 +639,21 @@ async function withdrawSameCustomer() {
 
 // NEW: what the site's own NEW does (clear the form), then the same steps as
 // opening the page: fill the mobile number and press Enter, which brings up the
-// Aadhaar field. If the cleared form does not appear, reload the page instead.
+// Aadhaar field. Works from the result screen, or from the form when no dialog
+// is open. If the cleared form does not appear, reload the page instead.
 async function newCustomer() {
   const comp = findAepsComponent();
   if (!comp || typeof comp.resetData !== 'function') {
     location.reload();
     return;
   }
-  if (!(await closeResultDialog(comp))) {
-    location.reload();
+  if (findResultScreen()) {
+    if (!(await closeResultDialog(comp))) {
+      location.reload();
+      return;
+    }
+  } else if (findDialog()) {
+    // Some other dialog of the site's is open: leave it alone.
     return;
   }
   runInAngular(comp, () => comp.resetData());
@@ -673,56 +675,78 @@ async function closeResult() {
   if (!comp || !(await closeResultDialog(comp))) console.warn(LOG, 'the dialog did not close');
 }
 
-// Esc on the result screen does our CLOSE. The site does not let Esc close
-// this dialog itself.
+// Keys: Esc on the result screen does our CLOSE (the site does not let Esc
+// close this dialog itself). F2 does our NEW, on the result screen or the form.
 nativeAddEventListener.call(
   document,
   'keydown',
   (event) => {
-    if (event.key !== 'Escape' || event.repeat || !onAepsPage() || !findResultScreen()) return;
-    event.preventDefault();
-    runFlow(closeResult);
+    if (!onAepsPage() || !document.querySelector('lib-aeps-main')) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (event.key === 'Escape' && findResultScreen()) {
+      event.preventDefault();
+      if (!event.repeat) runFlow(closeResult);
+    } else if (event.key === 'F2') {
+      event.preventDefault();
+      if (!event.repeat) runFlow(newCustomer);
+    }
   },
   true,
 );
 
-function buildResultBar() {
-  const bar = document.createElement('div');
-  bar.className = RESULT_BAR_CLASS;
-  const style = document.createElement('style');
-  style.textContent = RESULT_BAR_CSS;
-  bar.appendChild(style);
-  const add = (label, title, flow) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = label;
-    button.title = title;
-    button.addEventListener('click', () => runFlow(flow));
-    bar.appendChild(button);
-  };
-  add('WITHDRAW (F5)', 'Same customer: cash withdrawal, cursor in the amount field', withdrawSameCustomer);
-  add('NEW', 'New customer: mobile number filled, cursor in the Aadhaar field', newCustomer);
-  add('CLOSE (Esc)', 'Close this and keep everything on the page as it is', closeResult);
-  return bar;
+// Which site button each of ours copies, its label, what it does.
+const RESULT_BUTTONS = [
+  { copies: /^repeat$/i, label: 'WITHDRAW', title: 'Same customer, cash withdrawal (F5)', flow: withdrawSameCustomer },
+  { copies: /^new$/i, label: 'NEW', title: 'New customer (F2)', flow: newCustomer },
+  { copies: /^go home$/i, label: 'CLOSE', title: 'Close and keep the page as it is (Esc)', flow: closeResult },
+];
+
+// Puts the label on a copied button: replaces the text where the site's label
+// was, keeping the button's inner structure (and so its look).
+function setButtonLabel(button, label) {
+  const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+  let labelled = false;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.textContent.trim()) continue;
+    node.textContent = labelled ? '' : label;
+    labelled = true;
+  }
+  if (!labelled) button.textContent = label;
 }
 
-// The site's REPEAT / NEW / GO HOME, which our bar replaces. They stay on the
-// page, hidden, because that is how the result screen is recognised.
-const SITE_RESULT_BUTTONS = /^(repeat|new|go home)$/i;
-const HIDDEN_CLASS = 'pn-autofill-hidden';
+function addResultStyle() {
+  if (document.getElementById(RESULT_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = RESULT_STYLE_ID;
+  style.textContent = `.${HIDDEN_CLASS} { display: none !important; }`;
+  document.head.appendChild(style);
+}
 
-// Puts our bar just above the row with the site's REPEAT / NEW / GO HOME, and
-// hides those three.
+// On the result screen: hide the site's REPEAT / NEW / GO HOME and put a copy
+// of each, with our label and action, right after it.
 function syncResultBar() {
   const screen = onAepsPage() ? findResultScreen() : null;
   if (!screen) return;
-  if (!screen.querySelector(`.${RESULT_BAR_CLASS}`)) {
-    const row = buttonWithText(screen, /^new$/i).parentElement;
-    row.parentElement.insertBefore(buildResultBar(), row);
-  }
-  for (const button of screen.querySelectorAll('button')) {
-    if (button.closest(`.${RESULT_BAR_CLASS}`) || button.classList.contains(HIDDEN_CLASS)) continue;
-    if (SITE_RESULT_BUTTONS.test(button.textContent.trim())) button.classList.add(HIDDEN_CLASS);
+  addResultStyle();
+  for (const spec of RESULT_BUTTONS) {
+    const site = buttonWithText(screen, spec.copies);
+    if (!site) continue;
+    const next = site.nextElementSibling;
+    if (next && next.classList.contains(OUR_BUTTON_CLASS)) continue;
+    const ours = site.cloneNode(true);
+    ours.classList.remove(HIDDEN_CLASS);
+    ours.classList.add(OUR_BUTTON_CLASS);
+    ours.removeAttribute('id');
+    ours.disabled = false;
+    ours.title = spec.title;
+    setButtonLabel(ours, spec.label);
+    ours.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      runFlow(spec.flow);
+    });
+    site.classList.add(HIDDEN_CLASS);
+    site.after(ours);
   }
 }
 
