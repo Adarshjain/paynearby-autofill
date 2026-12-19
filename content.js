@@ -435,15 +435,20 @@ async function chooseDialogOption(dialog, pattern) {
 // for, then click SCAN as soon as the site enables it. SCAN is never clicked if
 // the dropdown could not be set, so the wrong transaction cannot be sent.
 async function confirmInDialog(dialogOption) {
+  // Timings go to the console, to show where the wait after PROCEED goes.
+  const started = performance.now();
+  const elapsed = () => `${Math.round(performance.now() - started)} ms after PROCEED`;
   const dialog = await waitFor(findDialog, 5000);
   if (!dialog) {
     console.warn(LOG, 'the dialog did not open after PROCEED');
     return;
   }
+  console.log(LOG, 'dialog open', elapsed());
   if (dialogOption && !(await chooseDialogOption(dialog, dialogOption))) {
     console.warn(LOG, 'could not set the dropdown; SCAN not clicked');
     return;
   }
+  if (dialogOption) console.log(LOG, 'dropdown set', elapsed());
 
   const scan = await waitFor(() => {
     if (!dialog.isConnected) return 'closed';
@@ -456,7 +461,7 @@ async function confirmInDialog(dialogOption) {
     return;
   }
   scan.click();
-  console.log(LOG, 'clicked SCAN');
+  console.log(LOG, 'clicked SCAN', elapsed());
 }
 
 // F5: choose Cash withdrawal and put the cursor in the amount field.
@@ -533,7 +538,12 @@ nativeAddEventListener.call(
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
     // Always swallow the key here, so F5 never reloads a half-filled form.
     event.preventDefault();
-    if (event.repeat || findDialog()) return;
+    if (event.repeat) return;
+    if (findDialog()) {
+      // On the result screen F5 does our WITHDRAW; otherwise keys wait for the dialog.
+      if (shortcut.transaction === 'withdrawal' && findResultScreen()) runFlow(withdrawSameCustomer);
+      return;
+    }
 
     if (shortcut.transaction === 'withdrawal') runFlow(startWithdrawal);
     else runFlow(() => startBalance(shortcut.dialogOption));
@@ -560,6 +570,123 @@ nativeAddEventListener.call(
   },
   true,
 );
+
+// ---- Result screen: our WITHDRAW and NEW buttons next to the site's ----
+
+// The site shows the result inside the dialog that PROCEED opened. Its own
+// buttons end it by closing that dialog with a result the AEPS page acts on:
+// NEW and GO HOME close it with { status: true }, which clears the whole form
+// (GO HOME then also leaves the page). A dialog closed with an empty result
+// makes the page do nothing, so the form keeps its values.
+
+const RESULT_BAR_CLASS = 'pn-autofill-result';
+
+const RESULT_BAR_CSS = `
+.${RESULT_BAR_CLASS} { display: flex; gap: 8px; justify-content: center; margin: 12px 0 4px; }
+.${RESULT_BAR_CLASS} button {
+  font: inherit; font-size: 13px; font-weight: 600; line-height: 1; padding: 10px 16px; cursor: pointer;
+  color: #fff; background: #1f8a4c; border: 0; border-radius: 6px;
+}
+.${RESULT_BAR_CLASS} button:hover { background: #176d3b; }
+`;
+
+function buttonWithText(root, pattern) {
+  return [...root.querySelectorAll('button')].find((b) => pattern.test(b.textContent.trim())) || null;
+}
+
+// The dialog while it shows a result: the one with the site's REPEAT and NEW buttons.
+function findResultScreen() {
+  const dialog = findDialog();
+  if (!dialog || !buttonWithText(dialog, /^repeat$/i) || !buttonWithText(dialog, /^new$/i)) return null;
+  return dialog;
+}
+
+function findAepsComponent() {
+  const comp = findComponent('lib-aeps-main');
+  return comp && comp.dialog && Array.isArray(comp.dialog.openDialogs) ? comp : null;
+}
+
+// Closes the result dialog with an empty result and waits until it is gone.
+// Only that dialog: any other (such as the site's location check) is left to
+// the site. Returns whether it closed.
+async function closeResultDialog(comp) {
+  const screen = findResultScreen();
+  const ref = comp.dialog.openDialogs.find((r) => {
+    const container = r._containerInstance && r._containerInstance._elementRef;
+    return container && container.nativeElement === screen;
+  });
+  if (!screen || !ref) return false;
+  runInAngular(comp, () => ref.close({}));
+  return Boolean(await waitFor(() => !screen.isConnected, 3000));
+}
+
+// WITHDRAW: close the dialog, keep the customer, choose Cash withdrawal and put
+// the cursor in the amount field.
+async function withdrawSameCustomer() {
+  const comp = findAepsComponent();
+  if (!comp) {
+    console.warn(LOG, 'AEPS page not found; nothing closed');
+    return;
+  }
+  if (!(await closeResultDialog(comp))) {
+    console.warn(LOG, 'the dialog did not close');
+    return;
+  }
+  await startWithdrawal();
+}
+
+// NEW: what the site's own NEW does (clear the form), then the same steps as
+// opening the page: fill the mobile number and press Enter, which brings up the
+// Aadhaar field. If the cleared form does not appear, reload the page instead.
+async function newCustomer() {
+  const comp = findAepsComponent();
+  if (!comp || typeof comp.resetData !== 'function') {
+    location.reload();
+    return;
+  }
+  if (!(await closeResultDialog(comp))) {
+    location.reload();
+    return;
+  }
+  runInAngular(comp, () => comp.resetData());
+  const emptyMobile = await waitFor(() => {
+    const input = findMobileInput();
+    return input && !input.value ? input : null;
+  }, 3000);
+  if (!emptyMobile) {
+    location.reload();
+    return;
+  }
+  doneForThisVisit = false;
+  tryFill();
+}
+
+function buildResultBar() {
+  const bar = document.createElement('div');
+  bar.className = RESULT_BAR_CLASS;
+  const style = document.createElement('style');
+  style.textContent = RESULT_BAR_CSS;
+  bar.appendChild(style);
+  const add = (label, title, flow) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.title = title;
+    button.addEventListener('click', () => runFlow(flow));
+    bar.appendChild(button);
+  };
+  add('WITHDRAW (F5)', 'Same customer: cash withdrawal, cursor in the amount field', withdrawSameCustomer);
+  add('NEW', 'New customer: mobile number filled, cursor in the Aadhaar field', newCustomer);
+  return bar;
+}
+
+// Puts our bar just above the row with the site's REPEAT / NEW / GO HOME.
+function syncResultBar() {
+  const screen = onAepsPage() ? findResultScreen() : null;
+  if (!screen || screen.querySelector(`.${RESULT_BAR_CLASS}`)) return;
+  const row = buttonWithText(screen, /^new$/i).parentElement;
+  row.parentElement.insertBefore(buildResultBar(), row);
+}
 
 // ---- Top strip: wallet balances and Get Data, on every page ----
 
@@ -1374,6 +1501,7 @@ function syncStatementBar() {
 function sync() {
   tryFill();
   syncBankBar();
+  syncResultBar();
   syncTopBar();
   syncStatementBar();
 }
