@@ -141,6 +141,94 @@ function aadhaarInternals(input) {
   return { mask: mask || null, control: directive ? directive.form : null };
 }
 
+// ---- Aadhaar shown in full on the AEPS page ----
+
+// The site's Aadhaar fields (here and in its 2FA dialogs) use this mask.
+const AADHAAR_FIELD = 'input[mask="0000-0000-9999"]';
+const SHOWN_MARK = '__pnAadhaarShown';
+
+// The screen object that owns an Aadhaar field: the nearest one up the page
+// that has the site's show/hide switch, `hideRawAadhar`.
+function aadhaarOwner(input) {
+  for (let el = input.parentElement; el; el = el.parentElement) {
+    const comp = componentOf(el);
+    if (comp && typeof comp === 'object' && 'hideRawAadhar' in comp) return comp;
+  }
+  return null;
+}
+
+// Fields: the site hides the digits while `hideRawAadhar` is true (the eye
+// button only shows them while held). Pin it to false, then write the value
+// again so the field redraws with the digits.
+function showAadhaarFields() {
+  const zoneHost = findAepsComponent();
+  for (const input of document.querySelectorAll(AADHAAR_FIELD)) {
+    const comp = aadhaarOwner(input);
+    if (!comp || comp[SHOWN_MARK]) continue;
+    comp[SHOWN_MARK] = true;
+    Object.defineProperty(comp, 'hideRawAadhar', { configurable: true, get: () => false, set: () => {} });
+    const { mask, control } = aadhaarInternals(input);
+    for (const target of [mask, mask && mask._maskService]) {
+      if (target && 'hiddenInput' in target) target.hiddenInput = false;
+    }
+    const redraw = () => {
+      if (control && typeof control.setValue === 'function') control.setValue(control.value, { emitEvent: false });
+    };
+    if (zoneHost) runInAngular(zoneHost, redraw);
+    else redraw();
+  }
+}
+
+// Text: the scan and result screens print "**** **** 1234" (or ********1234)
+// from the number typed on the form. Put the whole number in its place.
+const MASKED_AADHAAR = /([*X]{4})([\s-]?)([*X]{4})([\s-]?)(\d{4})(?!\d)/g;
+
+// The screen object for a component's host element, or null.
+function componentOf(el) {
+  const view = el ? el.__ngContext__ : null;
+  if (!Array.isArray(view)) return null;
+  const own = view.find((item) => Array.isArray(item) && item[0] === el);
+  return own ? own[8] : null;
+}
+
+// Full numbers the page holds right now: the one typed on the AEPS form, and
+// the ones the open dialogs were given (`data.aadhar_no` or `datamodel.aadhar_no`).
+function knownAadhaars() {
+  const values = [];
+  const comp = findAepsComponent();
+  if (comp && comp.aadharModel) values.push(comp.aadharModel.value);
+  for (const dialog of document.querySelectorAll('mat-dialog-container')) {
+    const owner = componentOf(dialog.firstElementChild);
+    if (!owner) continue;
+    for (const holder of [owner.data, owner.datamodel]) {
+      if (holder && typeof holder === 'object') values.push(holder.aadhar_no);
+    }
+  }
+  return values.map((v) => String(v ?? '').replace(/\D/g, '')).filter((v) => v.length === 12);
+}
+
+function showAadhaarText() {
+  const numbers = knownAadhaars();
+  if (!numbers.length) return;
+  for (const root of document.querySelectorAll('lib-aeps-main, mat-dialog-container')) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!/[*X]{4}/.test(node.data)) continue;
+      const shown = node.data.replace(MASKED_AADHAAR, (match, a, sep1, b, sep2, last4) => {
+        const digits = numbers.find((n) => n.endsWith(last4));
+        return digits ? digits.slice(0, 4) + sep1 + digits.slice(4, 8) + sep2 + last4 : match;
+      });
+      if (shown !== node.data) node.data = shown;
+    }
+  }
+}
+
+function syncAadhaarShown() {
+  if (!onAepsPage()) return;
+  showAadhaarFields();
+  showAadhaarText();
+}
+
 // Writing through the form control lets the page's mask hide the digits the
 // same way it does when they are typed.
 function fillAadhaar(input, digits) {
@@ -1821,6 +1909,7 @@ function sync() {
   syncResultBar();
   syncDepositOption();
   syncQrShare();
+  syncAadhaarShown();
   syncTopBar();
   syncStatementBar();
 }
