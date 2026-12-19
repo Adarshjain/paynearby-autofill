@@ -590,8 +590,13 @@ const RESULT_BAR_CSS = `
 .${RESULT_BAR_CLASS} button:hover { background: #176d3b; }
 `;
 
+// A button of the site's (not one of ours) whose text matches.
 function buttonWithText(root, pattern) {
-  return [...root.querySelectorAll('button')].find((b) => pattern.test(b.textContent.trim())) || null;
+  return (
+    [...root.querySelectorAll('button')].find(
+      (b) => !b.closest(`.${RESULT_BAR_CLASS}`) && pattern.test(b.textContent.trim()),
+    ) || null
+  );
 }
 
 // The dialog while it shows a result: the one with the site's REPEAT and NEW buttons.
@@ -661,6 +666,25 @@ async function newCustomer() {
   tryFill();
 }
 
+// CLOSE: close the dialog and leave the form exactly as it is.
+async function closeResult() {
+  const comp = findAepsComponent();
+  if (!comp || !(await closeResultDialog(comp))) console.warn(LOG, 'the dialog did not close');
+}
+
+// Esc on the result screen does our CLOSE. The site does not let Esc close
+// this dialog itself.
+nativeAddEventListener.call(
+  document,
+  'keydown',
+  (event) => {
+    if (event.key !== 'Escape' || event.repeat || !onAepsPage() || !findResultScreen()) return;
+    event.preventDefault();
+    runFlow(closeResult);
+  },
+  true,
+);
+
 function buildResultBar() {
   const bar = document.createElement('div');
   bar.className = RESULT_BAR_CLASS;
@@ -677,6 +701,7 @@ function buildResultBar() {
   };
   add('WITHDRAW (F5)', 'Same customer: cash withdrawal, cursor in the amount field', withdrawSameCustomer);
   add('NEW', 'New customer: mobile number filled, cursor in the Aadhaar field', newCustomer);
+  add('CLOSE (Esc)', 'Close this and keep everything on the page as it is', closeResult);
   return bar;
 }
 
