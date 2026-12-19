@@ -1758,7 +1758,24 @@ function shareQr(canvas) {
   if (image === blank.toDataURL('image/png') || qrSent.has(image)) return;
   qrSent.add(image);
   console.log(LOG, 'location QR shown, sending it on WhatsApp');
-  window.postMessage({ type: 'pn-autofill-qr', image }, location.origin);
+  window.postMessage({ type: 'pn-autofill-qr', image: paddedQr(canvas) }, location.origin);
+}
+
+// The QR at twice its size, with sharp edges, on a white border: phones read a
+// QR more easily with a clear margin around it.
+const QR_SCALE = 2;
+const QR_BORDER = 48;
+
+function paddedQr(canvas) {
+  const out = document.createElement('canvas');
+  out.width = canvas.width * QR_SCALE + QR_BORDER * 2;
+  out.height = canvas.height * QR_SCALE + QR_BORDER * 2;
+  const g = out.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, out.width, out.height);
+  g.imageSmoothingEnabled = false;
+  g.drawImage(canvas, QR_BORDER, QR_BORDER, canvas.width * QR_SCALE, canvas.height * QR_SCALE);
+  return out.toDataURL('image/png');
 }
 
 // The QR can be drawn without the page changing around it, so look again now and then.
