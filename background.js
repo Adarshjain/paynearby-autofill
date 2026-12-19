@@ -7,7 +7,7 @@
 
 // Who gets the QR: WhatsApp numbers with the country code, digits only,
 // e.g. '91XXXXXXXXXX'. Empty: nothing is sent.
-const QR_WHATSAPP_NUMBERS = [];
+const QR_WHATSAPP_NUMBERS = ['918015777553', '918682084784'];
 
 const PORTAL_ORIGIN = 'https://retailerportal.paynearby.in/';
 const WHATSAPP_URL = 'https://web.whatsapp.com/';
