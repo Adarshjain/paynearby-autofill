@@ -1717,12 +1717,20 @@ function syncStatementBar() {
 // ---- AEPS location QR: sent on WhatsApp (see background.js for the numbers) ----
 
 const QR_CANVAS = 'mat-dialog-container lib-qr-geofencing-verification canvas';
-// The site redraws the QR every few seconds while its 2-minute timer runs, so
-// only the first QR of each dialog is sent.
-const QR_SENDS_PER_DIALOG = 1;
+// The site redraws the QR every 15 seconds for 2 minutes, then stops and offers
+// Try again, which starts another 2 minutes in the same dialog. One QR is sent
+// per round: the first of the dialog, then the first after each Try again.
 let qrDialog = null;
+// Every QR sent from this dialog, so a stale one still on screen is never sent.
 let qrSent = new Set();
+let qrRoundSent = false;
 let qrTimer = null;
+
+// The site's QR screen object: `qrTimeout` is true while it shows Try again.
+function qrExpired() {
+  const comp = findComponent('lib-qr-geofencing-verification');
+  return Boolean(comp && comp.qrTimeout);
+}
 
 function syncQrShare() {
   const canvas = onAepsPage() ? document.querySelector(QR_CANVAS) : null;
@@ -1734,12 +1742,18 @@ function syncQrShare() {
   if (dialog !== qrDialog) {
     qrDialog = dialog;
     qrSent = new Set();
+    qrRoundSent = false;
   }
-  if (qrTimer || qrSent.size >= QR_SENDS_PER_DIALOG) return;
+  if (qrExpired()) {
+    // The next QR, after Try again, starts a new round.
+    qrRoundSent = false;
+    return;
+  }
+  if (qrTimer || qrRoundSent) return;
   // Give the QR a moment to finish drawing.
   qrTimer = setTimeout(() => {
     qrTimer = null;
-    shareQr(canvas);
+    if (!qrExpired()) shareQr(canvas);
   }, 1000);
 }
 
@@ -1757,6 +1771,7 @@ function shareQr(canvas) {
   blank.height = canvas.height;
   if (image === blank.toDataURL('image/png') || qrSent.has(image)) return;
   qrSent.add(image);
+  qrRoundSent = true;
   console.log(LOG, 'location QR shown, sending it on WhatsApp');
   window.postMessage({ type: 'pn-autofill-qr', image: paddedQr(canvas) }, location.origin);
 }

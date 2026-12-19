@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PayNearby autofill",
-  "version": "0.16.4",
+  "version": "0.16.5",
   "description": "PayNearby retailer portal helper: login autofill, AEPS autofill, bank buttons, function key shortcuts, Get Data, Settle, and the location QR on WhatsApp.",
   "content_scripts": [
     {
