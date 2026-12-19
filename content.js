@@ -1717,9 +1717,9 @@ function syncStatementBar() {
 // ---- AEPS location QR: sent on WhatsApp (see background.js for the numbers) ----
 
 const QR_CANVAS = 'mat-dialog-container lib-qr-geofencing-verification canvas';
-// A QR that is replaced while the dialog stays open is sent again, up to this
-// many times per dialog.
-const QR_SENDS_PER_DIALOG = 3;
+// The site redraws the QR every few seconds while its 2-minute timer runs, so
+// only the first QR of each dialog is sent.
+const QR_SENDS_PER_DIALOG = 1;
 let qrDialog = null;
 let qrSent = new Set();
 let qrTimer = null;
@@ -1761,7 +1761,7 @@ function shareQr(canvas) {
   window.postMessage({ type: 'pn-autofill-qr', image }, location.origin);
 }
 
-// The QR is redrawn without the page changing around it, so look again now and then.
+// The QR can be drawn without the page changing around it, so look again now and then.
 setInterval(syncQrShare, 3000);
 
 // How the WhatsApp send went, from bridge.js.
