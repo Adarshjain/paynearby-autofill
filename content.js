@@ -641,31 +641,51 @@ async function withdrawSameCustomer() {
 // Aadhaar field. Works from the result screen, or from the form when no dialog
 // is open. If the cleared form does not appear, reload the page instead.
 async function newCustomer() {
+  // Last resort only, with the reason in the console.
+  const reload = (reason) => {
+    console.warn(LOG, `NEW: ${reason}, reloading the page`);
+    location.reload();
+  };
   const comp = findAepsComponent();
   if (!comp || typeof comp.resetData !== 'function') {
-    location.reload();
+    reload('AEPS form not found');
     return;
   }
   if (findResultScreen()) {
     if (!(await closeResultDialog(comp))) {
-      location.reload();
+      reload('the result dialog did not close');
       return;
     }
   } else if (findDialog()) {
     // Some other dialog of the site's is open: leave it alone.
     return;
   }
-  runInAngular(comp, () => comp.resetData());
-  const emptyMobile = await waitFor(() => {
-    const input = findMobileInput();
-    return input && !input.value ? input : null;
+  try {
+    runInAngular(comp, () => comp.resetData());
+  } catch (error) {
+    // resetData clears the form first and fetches the wallet balance last, so
+    // a late error still leaves a clean form.
+    console.warn(LOG, 'NEW: the page reported an error while clearing the form', error);
+  }
+  // The mobile field, usable again (the site locks it once a customer is found).
+  // If the form has unlocked it but the field on screen is still locked, match
+  // the screen to the form.
+  const mobile = await waitFor(() => {
+    const found = findMobileInput();
+    if (found) return found;
+    const control = comp.customerMobileModel;
+    const locked = document.querySelector('lib-aeps-main .customer-details input[maxlength="10"][disabled]');
+    if (locked && control && !control.disabled && /mobile number/i.test(fieldLabel(locked))) locked.disabled = false;
+    return null;
   }, 3000);
-  if (!emptyMobile) {
-    location.reload();
+  if (!mobile) {
+    reload('the mobile number field did not come back');
     return;
   }
+  if (mobile.value) setValue(mobile, '');
   doneForThisVisit = false;
   tryFill();
+  console.log(LOG, 'NEW: form cleared and mobile number filled');
 }
 
 // CLOSE: close the dialog and leave the form exactly as it is.
