@@ -1118,6 +1118,8 @@ const LINE_RULES = [
   { remarks: /^AEPS_CashDeposit_NetCommission_CR/i, field: 'depositComission', column: 'credit', net: true },
   { remarks: /^AEPS_MiniStatement_NetCommission_CR/i, field: 'bonus', column: 'credit', net: true },
   { remarks: /ServiceCharge/i, field: 'chargesPaid', column: 'debit' },
+  // The fee for registering a new fingerprint device (first seen 16 Dec 2026).
+  { remarks: /DeviceRegistrationCharge/i, field: 'chargesPaid', column: 'debit' },
   // A service charge the portal gives back.
   { remarks: /FeeWaiver/i, field: 'feeWaiver', column: 'credit' },
   // Money sent out to the bank account: not part of the copied data.
