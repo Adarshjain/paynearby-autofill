@@ -701,6 +701,17 @@ const RESULT_BUTTONS = [
   { copies: /^go home$/i, label: 'CLOSE', title: 'Close and keep the page as it is (Esc)', flow: closeResult },
 ];
 
+// The AEPS page's Cash deposit option, hidden: only Cash withdrawal and
+// Balance and Statement are used.
+function syncDepositOption() {
+  if (!onAepsPage()) return;
+  for (const radio of document.querySelectorAll('lib-aeps-main .transaction-details mat-radio-button')) {
+    if (radio.classList.contains(HIDDEN_CLASS) || !/cash deposit/i.test(radio.textContent)) continue;
+    addHiddenStyle();
+    radio.classList.add(HIDDEN_CLASS);
+  }
+}
+
 // Puts the label on a copied button: replaces the text where the site's label
 // was, keeping the button's inner structure (and so its look).
 function setButtonLabel(button, label) {
@@ -714,7 +725,7 @@ function setButtonLabel(button, label) {
   if (!labelled) button.textContent = label;
 }
 
-function addResultStyle() {
+function addHiddenStyle() {
   if (document.getElementById(RESULT_STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = RESULT_STYLE_ID;
@@ -727,7 +738,7 @@ function addResultStyle() {
 function syncResultBar() {
   const screen = onAepsPage() ? findResultScreen() : null;
   if (!screen) return;
-  addResultStyle();
+  addHiddenStyle();
   for (const spec of RESULT_BUTTONS) {
     const site = buttonWithText(screen, spec.copies);
     if (!site) continue;
@@ -921,7 +932,132 @@ function buildTopBar() {
   getButton.title = "Get today's data from both ledgers";
   getButton.addEventListener('click', startGetData);
   wrap.appendChild(getButton);
+
+  const settleButton = document.createElement('button');
+  settleButton.type = 'button';
+  settleButton.className = 'pn-get';
+  settleButton.textContent = 'SETTLE';
+  settleButton.title = 'Withdraw to bank: settlement balance (whole rupees) by NEFT, ready for you to press WITHDRAW';
+  settleButton.addEventListener('click', () => runFlow(startSettle));
+  wrap.appendChild(settleButton);
   return wrap;
+}
+
+// -- Settle: fill in Withdraw to bank, never press WITHDRAW --
+
+const SETTLE_PATH = '/mtb';
+
+function findWithdrawToBank() {
+  return document.querySelector('app-withdraw-to-bank');
+}
+
+function findSettleAmountInput() {
+  const page = findWithdrawToBank();
+  const input = page ? page.querySelector('input[placeholder="Amount"]') : null;
+  return input && isVisible(input) ? input : null;
+}
+
+// The site's choose-bank dialog's parts, matched by their text.
+function findBankDialog() {
+  return document.querySelector('mat-dialog-container app-choose-bank-dialog');
+}
+
+// SETTLE: go to Withdraw to bank, choose NEFT for the bank account shown there,
+// and put the settlement balance, without paise, in the amount field. WITHDRAW
+// is left for you to press.
+async function startSettle() {
+  const fail = (text) => {
+    console.warn(LOG, text);
+    showToast(text);
+  };
+
+  // A full page load of /mtb shows a blank page, so open it the way the site's
+  // wallet menu does ("Withdraw to bank" calls this with 'mtb').
+  if (location.pathname !== SETTLE_PATH) {
+    const header = findComponent('app-header');
+    if (!header || typeof header.navigateToWallet !== 'function') {
+      fail('Settle: could not open Withdraw to bank');
+      return;
+    }
+    runInAngular(header, () => header.navigateToWallet('mtb'));
+  }
+  const amountInput = await waitFor(findSettleAmountInput, 10000);
+  if (!amountInput) {
+    fail('Settle: Withdraw to bank did not open');
+    return;
+  }
+
+  // The latest balance: wait for the fetch the page change starts, or fetch now.
+  if (refreshingBalance) await waitFor(() => !refreshingBalance, 16000);
+  else await refreshBalance();
+  if (balance.status !== 'ready') {
+    fail('Settle: could not get the settlement balance');
+    return;
+  }
+  const amount = Math.floor(balance.settlement);
+  if (!(amount > 0)) {
+    fail('Settle: nothing to settle');
+    return;
+  }
+
+  // CHANGE -> open the account's row -> NEFT -> SELECT BANK.
+  const page = findWithdrawToBank();
+  const change = buttonWithText(page, /^change$/i);
+  if (!change) {
+    fail('Settle: CHANGE not found');
+    return;
+  }
+  change.click();
+  const dialog = await waitFor(findBankDialog, 5000);
+  if (!dialog) {
+    fail('Settle: the Change bank dialog did not open');
+    return;
+  }
+  const panels = [...dialog.querySelectorAll('mat-expansion-panel')];
+  // With more than one account, use the one the page was showing (by its last 4 digits).
+  const shown = (page.textContent.match(/\*{2,}\s*(\d{4})/) || [])[1];
+  const panel =
+    panels.length === 1 ? panels[0] : panels.find((p) => shown && p.textContent.replace(/\s/g, '').includes(shown));
+  if (!panel) {
+    fail('Settle: choose the bank account yourself');
+    return;
+  }
+  if (!panel.classList.contains('mat-expanded')) {
+    const header = panel.querySelector('mat-expansion-panel-header');
+    if (header) header.click();
+  }
+  const neft = await waitFor(() => {
+    const radio = panel.querySelector('input[type="radio"][value="NEFT"]');
+    return radio && isVisible(radio) ? radio : null;
+  }, 3000);
+  if (!neft) {
+    fail('Settle: NEFT option not found');
+    return;
+  }
+  if (!neft.checked) neft.click();
+  if (!(await waitFor(() => neft.checked, 2000))) {
+    fail('Settle: could not choose NEFT');
+    return;
+  }
+  const select = buttonWithText(panel, /^select bank$/i);
+  if (!select || select.disabled) {
+    fail('Settle: SELECT BANK not available');
+    return;
+  }
+  select.click();
+  if (!(await waitFor(() => !findBankDialog(), 5000))) {
+    fail('Settle: the Change bank dialog did not close');
+    return;
+  }
+
+  // The amount goes in last, so changing the bank cannot clear it.
+  const input = findSettleAmountInput();
+  if (!input) {
+    fail('Settle: amount field not found');
+    return;
+  }
+  setValue(input, String(amount));
+  console.log(LOG, 'settle ready: NEFT, amount', amount);
 }
 
 // Keeps our items in the top strip, fetches the balances when a page opens,
@@ -1564,6 +1700,7 @@ function sync() {
   tryFill();
   syncBankBar();
   syncResultBar();
+  syncDepositOption();
   syncTopBar();
   syncStatementBar();
 }
