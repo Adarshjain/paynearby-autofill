@@ -4,7 +4,7 @@ A personal Chrome extension for the PayNearby retailer portal
 (retailerportal.paynearby.in).
 
 - Login page: fills the mobile number and password (you click LOGIN).
-- AEPS page: mobile number autofill, bank buttons, F3 / F5 / F6 shortcuts, WITHDRAW (F5) / NEW (F2) / CLOSE (Esc) on the result screen in place of the site's REPEAT / NEW / GO HOME, F2 for a new customer on the form; the Cash deposit option is hidden.
+- AEPS page: mobile number autofill, bank buttons, F3 / F5 / F6 shortcuts, the site's REPEAT plus WITHDRAW (F5) / NEW (F2) / CLOSE (Esc) on the result screen in place of its NEW / GO HOME, F2 for a new customer on the form; the Cash deposit option is hidden.
 - Top strip on every page: wallet balances, GET DATA, and SETTLE (opens Withdraw
   to bank, chooses NEFT and fills the settlement balance in whole rupees; you
   press WITHDRAW).

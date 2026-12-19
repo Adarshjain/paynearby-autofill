@@ -715,7 +715,8 @@ nativeAddEventListener.call(
 
 // Which site button each of ours copies, its label, what it does.
 const RESULT_BUTTONS = [
-  { copies: /^repeat$/i, label: 'WITHDRAW', title: 'Same customer, cash withdrawal (F5)', flow: withdrawSameCustomer },
+  // The site's REPEAT stays as well (scan again for the same customer).
+  { copies: /^repeat$/i, label: 'WITHDRAW', title: 'Same customer, cash withdrawal (F5)', flow: withdrawSameCustomer, keepSite: true },
   { copies: /^new$/i, label: 'NEW', title: 'New customer (F2)', flow: newCustomer },
   { copies: /^go home$/i, label: 'CLOSE', title: 'Close and keep the page as it is (Esc)', flow: closeResult },
 ];
@@ -749,15 +750,15 @@ function hideElement(el) {
   if (el.style.getPropertyValue('display') !== 'none') el.style.setProperty('display', 'none', 'important');
 }
 
-// On the result screen: hide the site's REPEAT / NEW / GO HOME and put a copy
-// of each, with our label and action, right after it.
+// On the result screen: put a copy of the site's REPEAT / NEW / GO HOME, with
+// our label and action, right after each, and hide the site's NEW and GO HOME.
 function syncResultBar() {
   const screen = onAepsPage() ? findResultScreen() : null;
   if (!screen) return;
   for (const spec of RESULT_BUTTONS) {
     const site = buttonWithText(screen, spec.copies);
     if (!site) continue;
-    hideElement(site);
+    if (!spec.keepSite) hideElement(site);
     const next = site.nextElementSibling;
     if (next && next.hasAttribute(OUR_BUTTON_ATTR)) continue;
     const ours = site.cloneNode(true);
