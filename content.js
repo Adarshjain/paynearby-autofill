@@ -587,6 +587,32 @@ nativeAddEventListener.call(
   true,
 );
 
+// The site's amount chips (₹500, ₹1000, ...) under the amount field add their
+// amount to it but leave the cursor on the chip. Put it in the amount field,
+// at the end, once the site has written the new amount.
+const AMOUNT_CHIP_TEXT = /^\s*\u20b9\s*[\d,]+\s*$/;
+
+nativeAddEventListener.call(
+  document,
+  'click',
+  (event) => {
+    if (!onAepsPage() || !(event.target instanceof Element)) return;
+    const chip = event.target.closest('lib-aeps-main .transaction-details button');
+    if (!chip || !AMOUNT_CHIP_TEXT.test(chip.textContent)) return;
+    setTimeout(() => {
+      const amount = findAmountInput();
+      if (!amount) return;
+      amount.focus();
+      try {
+        amount.setSelectionRange(amount.value.length, amount.value.length);
+      } catch (error) {
+        // Number inputs have no caret position; focus is enough.
+      }
+    }, 0);
+  },
+  true,
+);
+
 // F3 / F6: choose Balance and Statement, click PROCEED once it is enabled, then
 // pick the dropdown entry in the dialog and click SCAN.
 async function startBalance(dialogOption) {
@@ -1802,113 +1828,11 @@ function syncStatementBar() {
   }
 }
 
-// ---- AEPS location QR: sent on WhatsApp (see background.js for the numbers) ----
-
-const QR_CANVAS = 'mat-dialog-container lib-qr-geofencing-verification canvas';
-// The site redraws the QR every 15 seconds for 2 minutes, then stops and offers
-// Try again, which starts another 2 minutes in the same dialog. One QR is sent
-// per round: the first of the dialog, then the first after each Try again.
-let qrDialog = null;
-// Every QR sent from this dialog, so a stale one still on screen is never sent.
-let qrSent = new Set();
-let qrRoundSent = false;
-let qrTimer = null;
-
-// The site's QR screen object: `qrTimeout` is true while it shows Try again.
-function qrExpired() {
-  const comp = findComponent('lib-qr-geofencing-verification');
-  return Boolean(comp && comp.qrTimeout);
-}
-
-function syncQrShare() {
-  const canvas = onAepsPage() ? document.querySelector(QR_CANVAS) : null;
-  if (!canvas) {
-    qrDialog = null;
-    return;
-  }
-  const dialog = canvas.closest('mat-dialog-container');
-  if (dialog !== qrDialog) {
-    qrDialog = dialog;
-    qrSent = new Set();
-    qrRoundSent = false;
-  }
-  if (qrExpired()) {
-    // The next QR, after Try again, starts a new round.
-    qrRoundSent = false;
-    return;
-  }
-  if (qrTimer || qrRoundSent) return;
-  // Give the QR a moment to finish drawing.
-  qrTimer = setTimeout(() => {
-    qrTimer = null;
-    if (!qrExpired()) shareQr(canvas);
-  }, 1000);
-}
-
-function shareQr(canvas) {
-  if (!canvas.isConnected || !canvas.width || !canvas.height) return;
-  let image;
-  try {
-    image = canvas.toDataURL('image/png');
-  } catch (error) {
-    console.warn(LOG, 'could not read the location QR', error);
-    return;
-  }
-  const blank = document.createElement('canvas');
-  blank.width = canvas.width;
-  blank.height = canvas.height;
-  if (image === blank.toDataURL('image/png') || qrSent.has(image)) return;
-  qrSent.add(image);
-  qrRoundSent = true;
-  console.log(LOG, 'location QR shown, sending it on WhatsApp');
-  window.postMessage({ type: 'pn-autofill-qr', image: paddedQr(canvas) }, location.origin);
-}
-
-// The QR at twice its size, with sharp edges, on a white border: phones read a
-// QR more easily with a clear margin around it.
-const QR_SCALE = 2;
-const QR_BORDER = 48;
-
-function paddedQr(canvas) {
-  const out = document.createElement('canvas');
-  out.width = canvas.width * QR_SCALE + QR_BORDER * 2;
-  out.height = canvas.height * QR_SCALE + QR_BORDER * 2;
-  const g = out.getContext('2d');
-  g.fillStyle = '#fff';
-  g.fillRect(0, 0, out.width, out.height);
-  g.imageSmoothingEnabled = false;
-  g.drawImage(canvas, QR_BORDER, QR_BORDER, canvas.width * QR_SCALE, canvas.height * QR_SCALE);
-  return out.toDataURL('image/png');
-}
-
-// The QR can be drawn without the page changing around it, so look again now and then.
-setInterval(syncQrShare, 3000);
-
-// How the WhatsApp send went, from bridge.js.
-window.addEventListener('message', (event) => {
-  if (event.source !== window || !event.data || event.data.type !== 'pn-autofill-qr-status') return;
-  const status = event.data;
-  if (status.stage === 'started') {
-    if (status.ok) showToast(`Location QR: sending on WhatsApp to ${status.count}`);
-    else if (status.reason === 'no WhatsApp numbers set') console.log(LOG, 'location QR not sent: no WhatsApp numbers set in background.js');
-    else showToast(`Location QR not sent on WhatsApp: ${status.reason}`);
-    return;
-  }
-  const failed = Array.isArray(status.failed) ? status.failed : [];
-  if (failed.length) console.warn(LOG, 'location QR not sent to:', failed);
-  showToast(
-    failed.length
-      ? `Location QR sent on WhatsApp to ${status.sent}, failed for ${failed.length} (${failed.join('; ')})`
-      : `Location QR sent on WhatsApp to ${status.sent}`,
-  );
-});
-
 function sync() {
   tryFill();
   syncBankBar();
   syncResultBar();
   syncDepositOption();
-  syncQrShare();
   syncAadhaarShown();
   syncTopBar();
   syncStatementBar();
