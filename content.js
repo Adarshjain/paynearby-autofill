@@ -927,7 +927,13 @@ function startGetData() {
     return;
   }
   sessionStorage.setItem(GET_DATA_FLAG, '1');
-  location.assign(STATEMENT_PATH);
+  // Move within the app: a full reload loses what the page has loaded so far.
+  const header = findComponent('app-header');
+  if (header && header.router) {
+    runInAngular(header, () => header.router.navigateByUrl(STATEMENT_PATH));
+  } else {
+    location.assign(STATEMENT_PATH);
+  }
 }
 
 // -- Wallet balances --
@@ -1695,11 +1701,39 @@ function showDataPanel(summary, withdrawals, fromDate, toDate) {
   header.insertAdjacentElement('afterend', panel);
 }
 
+// The site asks for the statement with environment.agentInfo.id. On a full
+// page load it restores agentInfo from this tab's sessionStorage, which a new
+// tab does not have, so it stays null and every request fails with "Cannot
+// read properties of null (reading 'id')". Restore it the way the site does,
+// from the copy it also keeps in localStorage, with its own decrypt.
+function ensureAgentInfo(comp) {
+  const environment = comp.environment;
+  if (!environment || environment.agentInfo) return true;
+  const root = componentOf(document.querySelector('app-root'));
+  const saved = sessionStorage.getItem('agentInfo') || localStorage.getItem('agentInfo');
+  if (!root || !root.cryptoService || !saved) return false;
+  try {
+    const info = JSON.parse(root.cryptoService.decrypt(saved, 'pan'));
+    if (!info || !info.data || !info.data.id) return false;
+    environment.agentInfo = info.data;
+    sessionStorage.setItem('agentInfo', saved);
+    console.log(LOG, 'restored the agent details the page had not loaded');
+    return true;
+  } catch (error) {
+    console.warn(LOG, 'could not restore the agent details:', error);
+    return false;
+  }
+}
+
 // Shows the chosen range in the site's table.
 async function applyRange(fromDate, toDate) {
   const comp = await waitFor(findStatementComponent, 15000);
   if (!comp) {
     setStatus('The account statement did not load.', true);
+    return null;
+  }
+  if (!ensureAgentInfo(comp)) {
+    setStatus('The page has not loaded your agent details. Open the home page, then try again.', true);
     return null;
   }
   // The panel belongs to the range it was collected for.
